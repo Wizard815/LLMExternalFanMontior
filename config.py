@@ -90,6 +90,13 @@ DEFAULTS = {
     "perf_busy_pct": 20,
     "perf_power_w": 80,
 
+    # Thermal guard (guard.py): restart/stop listed containers at a junction limit.
+    "guard_enabled": False,
+    "guard_limit_c": 95,
+    "guard_cooldown_sec": 60,
+    "guard_action": "restart",   # "restart" or "stop"
+    "guard_containers": [],      # container names, e.g. ["quartz", "llaminar", "maya"]
+
     "paused": False,
     "presets": {},               # user presets: name -> {PRESET_KEYS}
 }
@@ -115,8 +122,26 @@ SCHEMA = {
     "perf_idle_sec": (float, 0, 86400),
     "perf_busy_pct": (float, 0, 100),
     "perf_power_w": (float, 0, 400),
+    "guard_enabled": (bool, None, None),
+    "guard_limit_c": (float, 60, 110),
+    "guard_cooldown_sec": (float, 10, 3600),
     "paused": (bool, None, None),
 }
+
+GUARD_ACTIONS = ("restart", "stop")
+
+
+def _special(key, value):
+    """Keys that are not plain numbers/bools. Returns (handled, value)."""
+    if key == "guard_containers":
+        import guard
+        return True, guard.clean_names(value)
+    if key == "guard_action":
+        v = str(value).strip().lower()
+        if v not in GUARD_ACTIONS:
+            raise ValueError(f"guard_action must be one of {GUARD_ACTIONS}")
+        return True, v
+    return False, None
 
 # Keys from the old trigger/cooldown/held model. Dropped on load.
 _OBSOLETE = {"target_max_c", "max_fan_pct", "hysteresis_c", "cooldown_sec", "release_sec",
@@ -177,6 +202,11 @@ def _normalize(data: dict) -> dict:
                     out[k][str(name)[:40]] = _clean_preset(p)
                 except (ValueError, TypeError, IndexError, KeyError, AttributeError):
                     pass
+        elif k in ("guard_containers", "guard_action"):
+            try:
+                out[k] = _special(k, v)[1]
+            except (ValueError, TypeError):
+                pass
         elif k in SCHEMA:
             try:
                 out[k] = _coerce(k, v)
@@ -249,6 +279,8 @@ def save(partial: dict) -> dict:
         for k, v in partial.items():
             if k == "thresholds":
                 current[k] = clean_curve(v)
+            elif k in ("guard_containers", "guard_action"):
+                current[k] = _special(k, v)[1]
             elif k in SCHEMA:
                 current[k] = _coerce(k, v)
         _write(current)

@@ -36,6 +36,10 @@ services:
       #   FAN_BRIDGE_MCLK_PCI=0000:03:00.0,0000:04:00.0
       - FAN_BRIDGE_MCLK=off
       - FAN_BRIDGE_MCLK_PCI=
+      # Thermal guard (guard.py, off until guard_enabled is set on the dashboard or
+      # in settings.json): at guard_limit_c it restarts/stops guard_containers
+      # through the restart-only proxy below. Remove both lines to keep it log-only.
+      - GUARD_DOCKER_URL=http://fan-bridge-docker-proxy:2375
 
     volumes:
       - ./secrets/ilo_creds.json:/run/secrets/ilo_creds.json:ro
@@ -50,3 +54,20 @@ services:
       # - type: bind
       #   source: /sys/class/drm/card2/device
       #   target: /gpu/card2
+
+  # Restart-only Docker API for the thermal guard: POST
+  # /containers/<name>/(stop|restart|kill) and nothing else - no listing, no
+  # create, no exec, no images. (The proxy checks POST before ALLOW_RESTARTS,
+  # so POST=1 is needed; CONTAINERS stays 0 or every /containers path opens.)
+  # Not published; only fan-bridge can reach it.
+  fan-bridge-docker-proxy:
+    image: tecnativa/docker-socket-proxy:v0.5.0
+    container_name: fan-bridge-docker-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 0
+      ALLOW_RESTARTS: 1
+      POST: 1
+      DISABLE_IPV6: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro

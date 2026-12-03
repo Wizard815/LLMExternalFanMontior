@@ -31,6 +31,7 @@ import threading
 import time
 
 import config
+import guard as thermal_guard
 import ilo_fan
 import mclk
 import perf
@@ -174,7 +175,8 @@ class FloorController:
 
     def __init__(self):
         self.floor = None
-        self.needed_ts = None      # last time the floor was still needed (hold timer start)
+        self.needed_ts = None      # last poll while holding (None = not holding)
+        self.held = 0.0            # seconds held so far (not counted while rising)
         self.last_step_ts = None
         self.rise_ts = None        # when the current raise was first detected (for latency)
 
@@ -187,6 +189,7 @@ class FloorController:
         """Take over a floor found on iLO at start-up: hold it, then ramp."""
         self.floor = pct
         self.needed_ts = now
+        self.held = 0.0
         self.last_step_ts = None
 
     def decide(self, target: int, now: float, s: dict, rising: bool = False, baseline=None):
@@ -204,13 +207,20 @@ class FloorController:
             if self.floor is None or target > self.floor:
                 self.rise_ts = self.rise_ts or now
             self.needed_ts = now
+            self.held = 0.0
             self.last_step_ts = None
             return target, "boost", 0
 
-        # target < floor: hold first. Never start coming down while still heating up.
-        if rising or self.needed_ts is None:
+        # target < floor: hold first. Never start coming down while still heating up:
+        # a rising poll pauses the timer (it used to restart it, so 1 C sensor jitter
+        # could keep the fans pinned at the floor indefinitely).
+        if self.needed_ts is None:
             self.needed_ts = now
-        held = now - self.needed_ts
+            self.held = 0.0
+        elif not rising:
+            self.held += now - self.needed_ts
+        self.needed_ts = now
+        held = self.held
         if held < s["hold_sec"]:
             return self.floor, "hold", round(s["hold_sec"] - held)
 
@@ -272,6 +282,7 @@ def run_forever(ilo) -> None:
     ctl = FloorController()
     trend = Trend()
     perf_ctl = perf.PerfController()
+    tguard = thermal_guard.Guard()
     writer = IloWriter(ilo)
     threading.Thread(target=_supervise, args=(writer.run,), daemon=True, name="ilo-writer").start()
     no_temps = 0
@@ -360,6 +371,11 @@ def run_forever(ilo) -> None:
                     pass
                 perf_state = {"perf_mode": "error (high)", "perf_idle_remaining_sec": 0}
             _set(**perf_state)
+            try:
+                tguard.check(gpus, s, now, _log)
+            except Exception as e:
+                _log(f"Thermal guard error: {e}")
+            _set(**tguard.state(s))
             rate = trend.add(now, temp)
             predicted = predict(temp, rate, s)
             loaded = loaded_cards(gpus, s) if s["load_floor_pct"] > 0 else []
@@ -379,7 +395,11 @@ def run_forever(ilo) -> None:
         else:
             baseline, b_src = learned_baseline, ("learned" if learned_baseline is not None else None)
 
-        desired, phase, countdown = ctl.decide(target, now, s, rising=rate >= RISING_C_PER_S, baseline=baseline)
+        # Rising only matters once the temp is on the curve; below its first point
+        # (e.g. idle 49/50 C flicker) it must not stall the step-down.
+        curve_start = min((p[0] for p in s["thresholds"]), default=0)
+        rising = rate >= RISING_C_PER_S and temp is not None and temp >= curve_start
+        desired, phase, countdown = ctl.decide(target, now, s, rising=rising, baseline=baseline)
         if no_temps >= s["failsafe_after_polls"]:
             phase = "failsafe"
 
