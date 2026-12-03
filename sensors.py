@@ -1,28 +1,17 @@
 """
-GPU sensor reading (sysfs, rocm-smi fallback), the fan curve, and the iLO
-Redfish fan-minimum controller.
+GPU sensor reading (sysfs, rocm-smi fallback) and the fan curve.
 """
 
 import glob
 import json
 import os
 import subprocess
-import threading
-from dataclasses import dataclass
 
-import requests
-from requests.auth import HTTPBasicAuth
-
-ILO_HOST = os.environ.get("ILO_HOST", "")  # required: your iLO address
-ILO_VERIFY_SSL = os.environ.get("ILO_VERIFY_SSL", "false").lower() == "true"
-SECRETS_PATH = os.environ.get("ILO_SECRETS_PATH", "/run/secrets/ilo_creds.json")
-
-LOG_PREFIX = "[fan-bridge]"
+LOG_PREFIX = "[fan-monitor]"
 
 
 def log(msg: str) -> None:
     print(f"{LOG_PREFIX} {msg}", flush=True)
-
 
 # ---------------------------------------------------------------------------
 # Temperature reading
@@ -188,7 +177,7 @@ def get_junction_temps() -> list:
 
 def curve_pct_for_temp(temp_c: float, thresholds: list) -> int:
     """temp -> fan % along the curve (linear between points). 0 below the
-    first point (no opinion, iLO in control); last point's % above the top."""
+    first point (no opinion, the board is in control); last point's % above the top."""
     if not thresholds or temp_c < thresholds[0][0]:
         return 0
     if temp_c >= thresholds[-1][0]:
@@ -199,101 +188,3 @@ def curve_pct_for_temp(temp_c: float, thresholds: list) -> int:
             return round(p0 + frac * (p1 - p0))
     return int(thresholds[-1][1])
 
-
-# ---------------------------------------------------------------------------
-# iLO / Redfish
-# ---------------------------------------------------------------------------
-
-@dataclass
-class IloCreds:
-    username: str
-    password: str
-
-
-def load_creds(path: str = SECRETS_PATH) -> IloCreds:
-    with open(path, "r") as f:
-        data = json.load(f)
-    return IloCreds(username=data["username"], password=data["password"])
-
-
-class IloFanController:
-    """
-    iLO 5 has exactly one writable fan knob: the chassis-wide minimum fan
-    speed (what Administration -> Fan Settings -> Minimum Fan Speed sends).
-    It raises the floor of every fan at once; iLO's own thermal logic still
-    runs on top and can go higher. Per-fan entries under Thermal#Fans are
-    read-only on this firmware, so there is no way to target only the fans
-    in front of the GPUs.
-    """
-
-    THERMAL_PATH = "/redfish/v1/Chassis/1/Thermal"
-
-    def __init__(self, host: str = ILO_HOST, creds: IloCreds = None, verify_ssl: bool = ILO_VERIFY_SSL):
-        if not host:
-            raise KeyError("ILO_HOST is not set")
-        self.base = f"https://{host}"
-        self.creds = creds or load_creds()
-        self.auth = HTTPBasicAuth(self.creds.username, self.creds.password)
-        self.verify_ssl = verify_ssl
-        self._session = requests.Session()
-        self._lock = threading.Lock()  # loop thread and iLO poller share the session
-        if not verify_ssl:
-            import urllib3
-            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-
-    def _request(self, method: str, **kw):
-        """One retry on a fresh session: iLO drops idle keep-alive connections."""
-        with self._lock:
-            for attempt in (1, 2):
-                try:
-                    return self._session.request(
-                        method, self.base + self.THERMAL_PATH,
-                        auth=self.auth, verify=self.verify_ssl, timeout=10, **kw)
-                except requests.ConnectionError:
-                    self._session.close()
-                    self._session = requests.Session()
-                    if attempt == 2:
-                        raise
-
-    def get_thermal(self) -> dict:
-        r = self._request("GET")
-        r.raise_for_status()
-        return r.json()
-
-    def read_status(self) -> dict:
-        """Actual fan speeds and the current minimum as iLO reports them.
-        {"fans": [{"name", "pct", "health"}], "floor_pct": int|None,
-         "ambient_c": float|None}"""
-        thermal = self.get_thermal()
-        fans = []
-        for f in thermal.get("Fans", []):
-            pct = f.get("Reading")
-            if pct is None:
-                pct = f.get("CurrentReading")  # older schema name
-            status = f.get("Status") or {}
-            if status.get("State") == "Absent":
-                continue
-            fans.append({
-                "name": f.get("Name") or f.get("FanName") or "Fan",
-                "pct": pct,
-                "health": status.get("Health"),
-            })
-        hpe = (thermal.get("Oem") or {}).get("Hpe") or {}
-        ambient = None
-        for t in thermal.get("Temperatures", []):
-            if "ambient" in (t.get("Name") or "").lower() and t.get("ReadingCelsius") is not None:
-                ambient = t["ReadingCelsius"]
-                break
-        return {"fans": fans, "floor_pct": hpe.get("FanPercentMinimum"), "ambient_c": ambient}
-
-    def set_fan_floor_pct(self, pct: int) -> bool:
-        body = {"Oem": {"Hpe": {"FanPercentMinimum": int(pct)}}}
-        try:
-            r = self._request("PATCH", json=body)
-        except requests.RequestException as e:
-            log(f"ERROR setting fan minimum: {e}")
-            return False
-        if r.status_code not in (200, 204):
-            log(f"PATCH {self.THERMAL_PATH} -> {r.status_code}: {r.text[:200]}")
-            return False
-        return True

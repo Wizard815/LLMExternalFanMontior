@@ -10,14 +10,14 @@ import os
 from flask import Flask, jsonify, request, send_from_directory
 
 import config
-import ilo_fan
+import atx_fan
 import loop
 
 app = Flask(__name__, static_folder=None)
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 # Started once at import time. gunicorn must run with --workers 1 (see
-# entrypoint.sh) or several loops would fight over the iLO setting.
+# entrypoint.sh) or several loops would fight over the fans.
 if os.environ.get("FAN_BRIDGE_NO_LOOP") != "1":
     loop.start_background_thread()
 
@@ -75,10 +75,9 @@ def api_presets(action):
 
 @app.route("/api/fans")
 def api_fans():
-    """Raw fan list from iLO, for diagnostics."""
+    """Raw fan list from the board, for diagnostics."""
     try:
-        ilo = ilo_fan.IloFanController()
-        return jsonify(ilo.read_status())
+        return jsonify(atx_fan.AtxFanController().read_status())
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

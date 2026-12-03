@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fan Bridge</title>
+<title>Fan Monitor (ATX)</title>
 <style>
 :root {
   color-scheme: light;
@@ -116,24 +116,24 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
 <body>
 <div class="wrap">
   <header>
-    <h1>Fan Bridge</h1>
+    <h1>Fan Monitor <small class="muted">ATX</small></h1>
     <span class="pill" id="phasePill"><span class="dot" id="phaseDot"></span><span id="phaseText">Connecting…</span></span>
     <span class="spacer"></span>
-    <span class="pill" id="latPill" title="Time from the sensor read that called for more airflow to iLO accepting the new minimum">Response --</span>
+    <span class="pill" id="latPill" title="Time from the sensor read that called for more airflow to the fans being set">Response --</span>
     <span class="muted" id="ago"></span>
     <button id="pauseBtn">Pause</button>
   </header>
 
   <div class="grid g3">
     <div class="card">
-      <h2>Fan minimum (set on iLO)</h2>
+      <h2>Fan minimum (driven fans)</h2>
       <div class="big" id="floor">--<small>%</small></div>
       <div class="sub" id="floorSub">&nbsp;</div>
     </div>
     <div class="card">
-      <h2>Chassis fans (iLO reading)</h2>
-      <div id="fans" class="muted">Waiting for iLO…</div>
-      <div class="sub" id="iloSub"></div>
+      <h2>Board fans (* = driven by fan-bridge)</h2>
+      <div id="fans" class="muted">Waiting for the fan chip…</div>
+      <div class="sub" id="boardSub"></div>
     </div>
     <div class="card">
       <h2>Control temperature</h2>
@@ -150,7 +150,7 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
     </div>
     <div class="card">
       <h2>Fan speed, last 15 min</h2>
-      <div class="legend"><span style="--c:var(--s1)">Minimum set</span><span style="--c:var(--s2)">iLO actual (avg)</span></div>
+      <div class="legend"><span style="--c:var(--s1)">Minimum set</span><span style="--c:var(--s2)">Driven fans actual (avg)</span></div>
       <div class="chart-wrap"><svg id="fanChart" viewBox="0 0 520 152"></svg><div class="tip" id="fanTip"></div></div>
     </div>
   </div>
@@ -163,12 +163,12 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
     <div class="legend">
       <span style="--c:var(--s1)">Curve (drag points)</span>
       <span class="dash" style="--c:var(--s2)">Load minimum</span>
-      <span class="band" style="--c:var(--muted)">iLO on its own</span>
+      <span class="band" style="--c:var(--muted)">Board on its own</span>
       <span class="nomark">● Now</span><span class="nomark">○ Predicted</span>
     </div>
     <div class="chart-wrap"><svg id="curve" viewBox="0 0 720 280" style="touch-action:none"></svg><div class="tip" id="curveTip"></div></div>
     <div class="curve-pts" id="curvePts"></div>
-    <p class="help">X axis is the control temperature: the hottest of junction and HBM + offset, across both GPUs. Below the first point iLO runs the fans on its own. The fan minimum only has an effect above what iLO is already doing (grey band), so control is taken only above it and handed back as soon as stepping down would drop into it. Presets store the curve, load minimum, look-ahead and step-down timing.</p>
+    <p class="help">X axis is the control temperature: the hottest of junction and HBM + offset, across the GPUs. Below the first point the board runs the fans on its own. The fan minimum only has an effect above what the board is already doing (grey band), so control is taken only above it and handed back as soon as stepping down would drop into it. Presets store the curve, load minimum, look-ahead and step-down timing.</p>
     <div style="margin-top:8px"><button id="resetCurve">Reset curve</button></div>
   </div>
 
@@ -214,13 +214,13 @@ async function saveSettings(partial, msg = 'Saved') {
 const FIELDS = [
   ['Taking over', 'Load raises the minimum the moment a GPU gets busy, before the heat arrives. Look-ahead uses how fast the temperature is climbing to act early.', [
     ['load_floor_pct', 'Load minimum', '%'], ['load_power_w', 'Power at or above', 'W'], ['load_busy_pct', 'Or busy at or above', '%'], ['predict_sec', 'Look ahead', 's']]],
-  ['Handing back', 'Hold first (the timer waits while temps are still rising), then step down. Below what iLO already runs, control goes straight back to iLO.', [
-    ['hold_sec', 'Hold before stepping', 's'], ['step_down_pct', 'Step size', '%'], ['step_down_sec', 'Every', 's'], ['min_fan_pct', 'Idle minimum', '%'], ['ilo_baseline_pct', 'iLO on its own (0 = learn)', '%']]],
+  ['Handing back', 'Hold first (the timer waits while temps are still rising), then step down. Below what the board already runs, control goes straight back to the board.', [
+    ['hold_sec', 'Hold before stepping', 's'], ['step_down_pct', 'Step size', '%'], ['step_down_sec', 'Every', 's'], ['min_fan_pct', 'Idle minimum', '%'], ['board_baseline_pct', 'Board on its own (0 = learn)', '%']]],
   ['Safety', 'HBM runs out of headroom before junction (~94 vs ~105 °C), so it counts as this much hotter.', [
     ['mem_offset_c', 'HBM offset', '°C'], ['failsafe_fan_pct', 'Sensors lost →', '%'], ['failsafe_after_polls', 'After missed polls', ''], ['quantize_pct', 'Round up to', '%']]],
   ['GPU perf on demand', 'Locks clocks high while the GPUs are in use, back to auto after the idle time. Needs the writable sysfs mounts.', [
     ['perf_control', 'Enabled', 'bool'], ['perf_idle_sec', 'Idle before auto', 's'], ['perf_busy_pct', 'Active: busy ≥', '%'], ['perf_power_w', 'or power ≥', 'W']]],
-  ['Polling', 'GPU reads are ~1 ms, so fast polling is cheap. iLO writes run on their own thread and never delay a read.', [['poll_sec', 'GPU sensors every', 's'], ['ilo_poll_sec', 'iLO fan readback every', 's']]],
+  ['Polling', 'GPU reads are ~1 ms, so fast polling is cheap. Fan writes run on their own thread and never delay a read.', [['poll_sec', 'GPU sensors every', 's'], ['fan_poll_sec', 'Fan readback every', 's']]],
 ];
 function buildSettings() {
   const root = $('settings'); root.innerHTML = '';
@@ -283,7 +283,7 @@ $('presets').addEventListener('click', e => {
 
 // ---------- status ----------
 const PHASES = {
-  starting: ['Starting', ''], ilo: ['iLO in control', 'good'], boost: ['Boosting', 'info'],
+  starting: ['Starting', ''], board: ['Board in control', 'good'], boost: ['Boosting', 'info'],
   hold: ['Holding', 'info'], ramp: ['Stepping down', 'info'], failsafe: ['Failsafe: sensors lost', 'crit'], paused: ['Paused', 'warn'],
 };
 function tempClass(v, warnAt, critAt) { return v == null ? '' : v >= critAt ? 'crit' : v >= warnAt ? 'warn' : ''; }
@@ -292,31 +292,31 @@ function renderStatus() {
   let [label, cls] = PHASES[st.phase] || [st.phase, ''];
   if (st.phase === 'hold') label += ` · ${st.countdown_sec}s`;
   if (st.phase === 'ramp' && st.countdown_sec) label += ` · next step ${st.countdown_sec}s`;
-  if (st.dry_run) label += ' (dry run, no iLO)';
+  if (st.dry_run) label += ' (dry run, fan chip not writable)';
   $('phaseText').textContent = label; $('phaseDot').className = 'dot ' + cls;
   const age = st.last_poll_ts ? Date.now() / 1000 - st.last_poll_ts : null;
   $('ago').textContent = age == null ? '' : age > 10 ? `last poll ${Math.round(age)}s ago` : '';
 
   $('floor').innerHTML = `${fmt(st.floor_pct)}<small>%</small>` + (st.pending_pct != null ? `<small> → ${st.pending_pct}%</small>` : '');
-  const base = st.baseline_pct != null ? ` · iLO alone ~${st.baseline_pct}% (${st.baseline_source})` : ' · learning iLO baseline…';
+  const base = st.baseline_pct != null ? ` · board alone ~${st.baseline_pct}% (${st.baseline_source})` : ' · learning the board baseline…';
   $('floorSub').textContent = st.target_pct == null ? '' :
     `Needed: ${st.target_pct}% · ${st.reason}` + (st.floor_pct > st.target_pct ? ' (holding higher)' : '') + base;
   const L = st.latency;
-  $('latPill').textContent = L ? `Response ${L.detect_to_applied_ms != null ? (L.detect_to_applied_ms / 1000).toFixed(2) + ' s' : '--'} · iLO write ${(L.patch_ms / 1000).toFixed(2)} s` : 'Response: no takeover yet';
+  $('latPill').textContent = L ? `Response ${L.detect_to_applied_ms != null ? (L.detect_to_applied_ms / 1000).toFixed(2) + ' s' : '--'} · fan write ${(L.write_ms / 1000).toFixed(2)} s` : 'Response: no takeover yet';
 
   $('ctl').innerHTML = `${fmt(st.control_c, 1)}<small>°C</small>`;
   $('ctlSub').textContent = st.control_card ? `${st.control_card} · ${st.control_source}` + (st.rate_c_per_s >= 0.15 ? ` · rising ${st.rate_c_per_s.toFixed(1)}°C/s → ${fmt(st.predicted_c, 0)}°C` : '') + (st.loaded_cards.length ? ` · under load: ${st.loaded_cards.join(', ')}` : '') : '';
 
-  const ilo = st.ilo || {};
-  if (ilo.fans && ilo.fans.length) {
+  const board = st.board || {};
+  if (board.fans && board.fans.length) {
     $('fans').className = '';
-    $('fans').innerHTML = ilo.fans.map(f => `<div class="fanrow"><span>${esc(f.name)}</span><div class="bar"><i style="width:${clamp(f.pct || 0, 0, 100)}%;background:var(--s2)"></i></div><span class="v">${fmt(f.pct)}%</span></div>`).join('');
+    $('fans').innerHTML = board.fans.map(f => `<div class="fanrow"><span>${esc(f.name)}</span><div class="bar"><i style="width:${clamp(f.pct || 0, 0, 100)}%;background:var(--s2)"></i></div><span class="v">${fmt(f.pct)}%${f.rpm != null ? ' · ' + f.rpm + ' rpm' : ''}</span></div>`).join('');
   }
   const bits = [];
-  if (ilo.floor_pct != null) bits.push(`iLO minimum ${ilo.floor_pct}%`);
-  if (ilo.ambient_c != null) bits.push(`ambient ${fmt(ilo.ambient_c)}°C`);
-  if (ilo.error) bits.push('read error: ' + ilo.error);
-  $('iloSub').textContent = bits.join(' · ');
+  if (board.floor_pct != null) bits.push(board.floor_pct ? `held at ${board.floor_pct}%` : 'board curve');
+  if (board.ambient_c != null) bits.push(`system ${fmt(board.ambient_c)}°C`);
+  if (board.error) bits.push('read error: ' + board.error);
+  $('boardSub').textContent = bits.join(' · ');
   $('errBox').textContent = st.last_error || '';
 
   $('gpus').innerHTML = (st.gpus || []).map(g => {
@@ -380,7 +380,7 @@ function renderCharts() {
   const ticks = []; for (let v = lo; v <= hi; v += (hi - lo > 40 ? 20 : 10)) ticks.push(v);
   timeChart($('tempChart'), $('tempTip'), 520, 170, [{i: 1, name: 'Control temp', color: 'var(--s1)'}], lo, hi, '°', ticks);
   timeChart($('fanChart'), $('fanTip'), 520, 152,
-    [{i: 2, name: 'Minimum set', color: 'var(--s1)'}, {i: 3, name: 'iLO actual', color: 'var(--s2)'}], 0, 100, '%', [0, 25, 50, 75, 100]);
+    [{i: 2, name: 'Minimum set', color: 'var(--s1)'}, {i: 3, name: 'Driven fans actual', color: 'var(--s2)'}], 0, 100, '%', [0, 25, 50, 75, 100]);
 }
 
 // ---------- curve editor ----------
@@ -405,7 +405,7 @@ function renderCurve() {
   }
   if (ST && ST.baseline_pct) {
     el('rect', {x: cpL, y: cy(ST.baseline_pct), width: cpwOf(), height: cy(0) - cy(ST.baseline_pct), fill: 'var(--muted)', opacity: 0.14}, svg);
-    el('text', {x: cpL + 6, y: cy(ST.baseline_pct) - 5}, svg).textContent = `iLO on its own ~${ST.baseline_pct}%`;
+    el('text', {x: cpL + 6, y: cy(ST.baseline_pct) - 5}, svg).textContent = `Board on its own ~${ST.baseline_pct}%`;
   }
   const d = `M${cpL},${cy(0)}L${cx(c[0][0])},${cy(0)}` + c.map(([t, p]) => `L${cx(t)},${cy(p)}`).join('') + `L${CW - cpR},${cy(c[c.length - 1][1])}`;
   el('path', {d, fill: 'none', stroke: 'var(--s1)', 'stroke-width': 2.5, 'stroke-linejoin': 'round'}, svg);

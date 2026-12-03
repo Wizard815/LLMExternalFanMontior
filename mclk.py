@@ -21,7 +21,6 @@ import tempfile
 import threading
 import time
 
-import ilo_fan
 
 TARGET_RAW = os.environ.get("FAN_BRIDGE_MCLK", "off").strip().lower()
 TARGET_PCI = [p.strip() for p in os.environ.get("FAN_BRIDGE_MCLK_PCI", "").split(",") if p.strip()]

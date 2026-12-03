@@ -1,6 +1,6 @@
 """
-Background control loop (daemon thread started by app.py), an iLO writer
-thread, and a slower thread that reads actual fan speeds back from iLO.
+Background control loop (daemon thread started by app.py), a fan writer
+thread, and a slower thread that reads actual fan speeds back from the board.
 
 Control model -- one curve, one floor:
 
@@ -9,8 +9,8 @@ Control model -- one curve, one floor:
   target       = max(curve(predicted), load_floor if any GPU is loaded)
                  rounded UP to quantize_pct
 
-  baseline     = what iLO runs the fans at on its own (learned from the
-                 readback while iLO is in charge, or set by hand). A floor at
+  baseline     = what the board runs the fans at on its own (learned from the
+                 readback while the board is in charge, or set by hand). A floor at
                  or below it changes nothing, so:
 
   TAKEOVER  target above baseline and above the floor -> raise at once
@@ -18,11 +18,11 @@ Control model -- one curve, one floor:
             not run while the temperature is still rising
   RAMP      step down step_down_pct every step_down_sec
   HANDOFF   the next step would land at/below the baseline -> jump straight
-            to min_fan_pct, iLO is in charge again
+            to min_fan_pct, the board is in charge again
 
-Latency: sensors are read from sysfs (~1 ms) every poll_sec. iLO PATCHes
-(0.3-2 s) run on their own thread, so a slow iLO never delays the next
-sensor read; only the newest requested value is ever sent.
+Latency: sensors are read from sysfs (~1 ms) every poll_sec. Fan writes
+(sysfs pwm files, ~1 ms) run on their own thread, so a slow write never
+delays the next sensor read; only the newest requested value is ever sent.
 """
 
 import collections
@@ -32,14 +32,15 @@ import time
 
 import config
 import guard as thermal_guard
-import ilo_fan
+import atx_fan
 import mclk
 import perf
+import sensors
 
 _lock = threading.Lock()
 _MAX_LOG_LINES = 200
 HISTORY_LEN = 900          # one point per second -> 15 min
-PUSH_RETRY_SEC = 5         # back off after a failed PATCH
+PUSH_RETRY_SEC = 5         # back off after a failed fan write
 TREND_WINDOW_SEC = 4       # rise rate is a least-squares slope over this window
 RISING_C_PER_S = 0.15      # above this the hold timer is paused
 BASELINE_SETTLE_SEC = 20   # wait this long after a handoff before learning the baseline
@@ -53,28 +54,28 @@ state = {
     "rate_c_per_s": 0.0,
     "predicted_c": None,
     "target_pct": None,
-    "floor_pct": None,         # what iLO has accepted (None = unknown)
-    "pending_pct": None,       # requested, PATCH in flight
-    "baseline_pct": None,      # what iLO runs on its own
+    "floor_pct": None,         # what the fans were last set to (None = unknown)
+    "pending_pct": None,       # requested, write in flight
+    "baseline_pct": None,      # what the board runs on its own
     "baseline_source": None,   # "learned" | "set"
-    "phase": "starting",       # starting|ilo|boost|hold|ramp|failsafe|paused
+    "phase": "starting",       # starting|board|boost|hold|ramp|failsafe|paused
     "countdown_sec": 0,        # hold: until first step down; ramp: until next step
     "reason": "",
     "loaded_cards": [],
-    "dry_run": False,          # no iLO creds: decisions are shown but not sent
-    "latency": None,           # {"detect_to_applied_ms", "patch_ms", "pct", "ts"} of the last raise
+    "dry_run": False,          # no writable fan chip: decisions are shown but not sent
+    "latency": None,           # {"detect_to_applied_ms", "write_ms", "pct", "ts"} of the last raise
     "perf_mode": None,
     "perf_idle_remaining_sec": 0,
-    "ilo": {"fans": [], "floor_pct": None, "ambient_c": None, "ts": None, "error": None},
+    "board": {"fans": [], "floor_pct": None, "ambient_c": None, "ts": None, "error": None},
     "last_error": None,
     "recent_log": [],
 }
-history = collections.deque(maxlen=HISTORY_LEN)   # [ts, control_c, floor_pct, ilo_fan_avg]
-_ilo_wake = threading.Event()
+history = collections.deque(maxlen=HISTORY_LEN)   # [ts, control_c, floor_pct, driven_fan_avg]
+_fan_wake = threading.Event()
 
 
 def _log(msg: str) -> None:
-    ilo_fan.log(msg)
+    sensors.log(msg)
     line = time.strftime("%H:%M:%S ") + msg
     with _lock:
         state["recent_log"].append(line)
@@ -90,7 +91,7 @@ def get_state_snapshot() -> dict:
     with _lock:
         snap = dict(state)
         snap["recent_log"] = list(state["recent_log"])
-        snap["ilo"] = dict(state["ilo"])
+        snap["board"] = dict(state["board"])
     snap["mclk"] = mclk.snapshot()
     return snap
 
@@ -127,7 +128,7 @@ def loaded_cards(gpus: list, s: dict) -> list:
 
 def compute_target(temp_c, loaded: list, s: dict, rate: float = 0.0):
     """(target %, reason). temp_c is the (predicted) control temperature."""
-    curve = ilo_fan.curve_pct_for_temp(temp_c, s["thresholds"]) if temp_c is not None else 0
+    curve = sensors.curve_pct_for_temp(temp_c, s["thresholds"]) if temp_c is not None else 0
     load = s["load_floor_pct"] if loaded else 0
     raw = max(curve, load)
     q = max(1, s["quantize_pct"])
@@ -170,7 +171,7 @@ def predict(temp: float, rate: float, s: dict) -> float:
 
 
 class FloorController:
-    """Decides the fan minimum. `floor` is what iLO has actually accepted
+    """Decides the fan minimum. `floor` is what the fans were actually set to
     (only changed through commit()). Pure: no I/O, no threads."""
 
     def __init__(self):
@@ -186,7 +187,7 @@ class FloorController:
             self.rise_ts = None
 
     def adopt(self, pct: int, now: float) -> None:
-        """Take over a floor found on iLO at start-up: hold it, then ramp."""
+        """Take over a floor found on the fans at start-up: hold it, then ramp."""
         self.floor = pct
         self.needed_ts = now
         self.held = 0.0
@@ -197,10 +198,10 @@ class FloorController:
         lo = s["min_fan_pct"]
         noop = max(lo, baseline or 0)        # a floor at or below this changes nothing
 
-        # Nothing to add on top of what iLO already does.
+        # Nothing to add on top of what the board already does.
         if target <= noop and (self.floor is None or self.floor <= noop):
             self.needed_ts = self.last_step_ts = self.rise_ts = None
-            return lo, "ilo", 0
+            return lo, "board", 0
 
         # Takeover / boost: straight up.
         if self.floor is None or target >= self.floor:
@@ -224,7 +225,7 @@ class FloorController:
         if held < s["hold_sec"]:
             return self.floor, "hold", round(s["hold_sec"] - held)
 
-        # Ramp down; hand straight back to iLO once the next step stops mattering.
+        # Ramp down; hand straight back to the board once the next step stops mattering.
         if self.last_step_ts is None or now - self.last_step_ts >= s["step_down_sec"]:
             self.last_step_ts = now
             nxt = max(target, self.floor - s["step_down_pct"])
@@ -234,12 +235,12 @@ class FloorController:
         return self.floor, "ramp", round(s["step_down_sec"] - (now - self.last_step_ts))
 
 
-class IloWriter:
-    """Sends fan-minimum PATCHes on its own thread. Only the newest request
+class FanWriter:
+    """Sends fan-minimum writes on its own thread. Only the newest request
     is sent; results come back through `results` for the loop to commit."""
 
-    def __init__(self, ilo):
-        self.ilo = ilo
+    def __init__(self, fans):
+        self.fans = fans
         self.results = queue.Queue()
         self._want = None
         self._cv = threading.Condition()
@@ -257,11 +258,11 @@ class IloWriter:
                 pct, detect_ts, req_ts = self._want
                 self._want = None
             t0 = time.time()
-            ok = True if self.ilo is None else self.ilo.set_fan_floor_pct(pct)
+            ok = True if self.fans is None else self.fans.set_fan_floor_pct(pct)
             t1 = time.time()
             self.results.put({"pct": pct, "ok": ok, "detect_ts": detect_ts, "t0": t0, "t1": t1})
             if ok:
-                _ilo_wake.set()
+                _fan_wake.set()
             else:
                 time.sleep(PUSH_RETRY_SEC)
 
@@ -270,38 +271,38 @@ class IloWriter:
 # Threads
 # ---------------------------------------------------------------------------
 
-def _make_ilo():
+def _make_fans():
     try:
-        return ilo_fan.IloFanController()
-    except (FileNotFoundError, KeyError, ValueError) as e:
-        _log(f"No iLO connection ({e}). Running in dry-run: decisions are shown, nothing is sent.")
+        return atx_fan.AtxFanController()
+    except (FileNotFoundError, PermissionError, KeyError, ValueError) as e:
+        _log(f"No fan control ({e}). Running in dry-run: decisions are shown, nothing is sent.")
         return None
 
 
-def run_forever(ilo) -> None:
+def run_forever(fans) -> None:
     ctl = FloorController()
     trend = Trend()
     perf_ctl = perf.PerfController()
     tguard = thermal_guard.Guard()
-    writer = IloWriter(ilo)
-    threading.Thread(target=_supervise, args=(writer.run,), daemon=True, name="ilo-writer").start()
+    writer = FanWriter(fans)
+    threading.Thread(target=_supervise, args=(writer.run,), daemon=True, name="fan-writer").start()
     no_temps = 0
     last_phase = None
     pending = None              # pct requested from the writer, not yet answered
     last_change_ts = time.time()
     learned_baseline = None
     last_hist_ts = 0.0
-    _set(dry_run=ilo is None)
+    _set(dry_run=fans is None)
 
-    # Adopt whatever floor iLO already has (e.g. left by a restart), then hold/ramp it down normally.
-    if ilo is not None:
+    # Adopt whatever floor the fans already have (e.g. left by a restart), then hold/ramp it down normally.
+    if fans is not None:
         try:
-            found = ilo.read_status().get("floor_pct")
+            found = fans.read_status().get("floor_pct")
             if found is not None:
                 ctl.adopt(int(found), time.time())
-                _log(f"iLO fan minimum is currently {found}%.")
+                _log(f"Fans are currently held at {found}%.")
         except Exception as e:
-            _log(f"Could not read the current iLO fan minimum ({e}); will set it on the first cycle.")
+            _log(f"Could not read the current fan setting ({e}); will set it on the first cycle.")
 
     while True:
         s = config.load()
@@ -321,16 +322,16 @@ def run_forever(ilo) -> None:
             old = ctl.floor
             ctl.commit(r["pct"])
             last_change_ts = r["t1"]
-            patch_ms = round((r["t1"] - r["t0"]) * 1000)
+            write_ms = round((r["t1"] - r["t0"]) * 1000)
             if old is None or r["pct"] > old:
-                lat = {"pct": r["pct"], "patch_ms": patch_ms, "ts": r["t1"],
+                lat = {"pct": r["pct"], "write_ms": write_ms, "ts": r["t1"],
                        "detect_to_applied_ms": round((r["t1"] - r["detect_ts"]) * 1000) if r["detect_ts"] else None}
                 _set(latency=lat)
-                took = f"{lat['detect_to_applied_ms']} ms after detection" if lat["detect_to_applied_ms"] is not None else f"{patch_ms} ms"
+                took = f"{lat['detect_to_applied_ms']} ms after detection" if lat["detect_to_applied_ms"] is not None else f"{write_ms} ms"
                 _log(f"{'Takeover' if (old or 0) <= (state['baseline_pct'] or s['min_fan_pct']) else 'Raised'}: "
-                     f"fan minimum \u2191 {r['pct']}% ({state['reason']}), set on iLO {took}.")
+                     f"fan minimum \u2191 {r['pct']}% ({state['reason']}), set {took}.")
             elif r["pct"] <= s["min_fan_pct"]:
-                _log(f"Handed back to iLO (fan minimum {r['pct']}%).")
+                _log(f"Handed back to the board's own fan curve.")
             else:
                 _log(f"Fan minimum \u2193 {r['pct']}%.")
 
@@ -343,7 +344,7 @@ def run_forever(ilo) -> None:
             time.sleep(s["poll_sec"])
             continue
 
-        gpus = ilo_fan.get_gpu_sensors()
+        gpus = sensors.get_gpu_sensors()
         temp, card, source = control_temp(gpus, s["mem_offset_c"])
         rate, predicted = 0.0, None
 
@@ -381,17 +382,18 @@ def run_forever(ilo) -> None:
             loaded = loaded_cards(gpus, s) if s["load_floor_pct"] > 0 else []
             target, reason = compute_target(predicted, loaded, s, rate)
 
-        # Baseline: what iLO does on its own. Learned while it is in charge and settled.
+        # Baseline: what the board does on its own with the driven fans. Learned while
+        # it is in charge and settled. Fans we don't drive (the CPU fan) don't count.
         with _lock:
-            ilo_st = dict(state["ilo"])
-        fan_pcts = [f["pct"] for f in ilo_st.get("fans", []) if f.get("pct") is not None]
-        # Any reading clearly above our minimum is iLO's own choice, so it counts too.
-        if (pending is None and fan_pcts and ilo_st.get("ts")
-                and ilo_st["ts"] - last_change_ts > BASELINE_SETTLE_SEC
+            board_st = dict(state["board"])
+        fan_pcts = [f["pct"] for f in board_st.get("fans", []) if f.get("driven") and f.get("pct") is not None]
+        # Any reading clearly above our minimum is the board's own choice, so it counts too.
+        if (pending is None and fan_pcts and board_st.get("ts")
+                and board_st["ts"] - last_change_ts > BASELINE_SETTLE_SEC
                 and ((ctl.floor or 0) <= s["min_fan_pct"] or min(fan_pcts) > (ctl.floor or 0) + 2)):
             learned_baseline = min(fan_pcts)
-        if s["ilo_baseline_pct"]:
-            baseline, b_src = s["ilo_baseline_pct"], "set"
+        if s["board_baseline_pct"]:
+            baseline, b_src = s["board_baseline_pct"], "set"
         else:
             baseline, b_src = learned_baseline, ("learned" if learned_baseline is not None else None)
 
@@ -431,19 +433,19 @@ def run_forever(ilo) -> None:
         time.sleep(s["poll_sec"])
 
 
-def _ilo_poller(ilo) -> None:
-    """Reads actual fan speeds from iLO. Woken early right after a PATCH."""
+def _fan_poller(fans) -> None:
+    """Reads actual fan speeds from the board. Woken early right after a change."""
     while True:
         try:
-            st = ilo.read_status()
+            st = fans.read_status()
             with _lock:
-                state["ilo"] = {**st, "ts": time.time(), "error": None}
+                state["board"] = {**st, "ts": time.time(), "error": None}
         except Exception as e:
             with _lock:
-                state["ilo"] = {**state["ilo"], "error": str(e)[:200]}
-        _ilo_wake.wait(config.load()["ilo_poll_sec"])
-        if _ilo_wake.is_set():
-            _ilo_wake.clear()
+                state["board"] = {**state["board"], "error": str(e)[:200]}
+        _fan_wake.wait(config.load()["fan_poll_sec"])
+        if _fan_wake.is_set():
+            _fan_wake.clear()
             time.sleep(1.5)  # read once soon after a change (fans are still spooling), then normal pace
 
 
@@ -460,10 +462,14 @@ def _supervise(target, *args) -> None:
 
 
 def start_background_thread() -> threading.Thread:
-    ilo = _make_ilo()
-    t = threading.Thread(target=_supervise, args=(run_forever, ilo), daemon=True, name="fan-loop")
+    fans = _make_fans()
+    if fans is not None:
+        # On a normal stop (SIGTERM from docker), give the fans back to the board.
+        import atexit
+        atexit.register(fans.release)
+    t = threading.Thread(target=_supervise, args=(run_forever, fans), daemon=True, name="fan-loop")
     t.start()
-    if ilo is not None:
-        threading.Thread(target=_supervise, args=(_ilo_poller, ilo), daemon=True, name="ilo-poller").start()
+    if fans is not None:
+        threading.Thread(target=_supervise, args=(_fan_poller, fans), daemon=True, name="fan-poller").start()
     mclk.start_thread(_log)
     return t

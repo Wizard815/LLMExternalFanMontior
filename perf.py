@@ -16,7 +16,7 @@ import atexit
 import glob
 import os
 
-import ilo_fan
+import sensors
 
 PERF_GLOB = os.environ.get("PERF_SYSFS_GLOB", "/gpu/*/power_dpm_force_performance_level")
 
@@ -62,7 +62,7 @@ def set_level(level: str) -> bool:
             with open(path, "w") as f:
                 f.write(level)
         except OSError as e:
-            ilo_fan.log(f"ERROR setting perf level {level} on {pci}: {e}")
+            sensors.log(f"ERROR setting perf level {level} on {pci}: {e}")
             ok = False
     return ok
 

@@ -12,8 +12,8 @@ S = {**config.DEFAULTS, "hold_sec": 60, "step_down_sec": 15, "step_down_pct": 5,
 
 
 def test_target_rounds_up_and_load_wins():
-    t, why = loop.compute_target(72, [], S)          # curve 25..35 between 70 and 78 -> 27.5 -> 30
-    assert t == 30 and "curve" in why
+    t, why = loop.compute_target(72, [], S)          # curve 80..90 between 67 and 73 -> 88.3 -> 90
+    assert t == 90 and "curve" in why
     t, why = loop.compute_target(50, ["card1"], S)
     assert t == S["load_floor_pct"] and "load" in why
     assert loop.compute_target(40, [], S) == (0, "below curve")
@@ -41,7 +41,7 @@ def test_ramp_reaches_idle():
     c = loop.FloorController(); c.adopt(10, 0)
     d, ph, _ = c.decide(0, 61, S); assert d == 5; c.commit(d)
     d, ph, _ = c.decide(0, 76, S); assert d == 0; c.commit(d)
-    d, ph, _ = c.decide(0, 77, S); assert (d, ph) == (0, "ilo")
+    d, ph, _ = c.decide(0, 77, S); assert (d, ph) == (0, "board")
 
 
 def test_settings_validation():
@@ -72,12 +72,12 @@ def test_handoff_jumps_once_below_baseline():
     d, ph, _ = c.decide(0, 61, S, baseline=20); assert d == 30; c.commit(d)
     d, ph, _ = c.decide(0, 76, S, baseline=20); assert d == 25; c.commit(d)
     d, ph, _ = c.decide(0, 91, S, baseline=20); assert d == 0; c.commit(d)   # 20 would change nothing
-    assert c.decide(0, 92, S, baseline=20) == (0, "ilo", 0)
+    assert c.decide(0, 92, S, baseline=20) == (0, "board", 0)
 
 
 def test_no_takeover_below_baseline():
     c = loop.FloorController(); c.commit(0)
-    assert c.decide(15, 0, S, baseline=20) == (0, "ilo", 0)    # iLO already runs 20%
+    assert c.decide(15, 0, S, baseline=20) == (0, "board", 0)    # the board already runs 20%
     d, ph, _ = c.decide(30, 1, S, baseline=20); assert (d, ph) == (30, "boost") and c.rise_ts == 1
 
 
@@ -122,3 +122,13 @@ def test_boost_resets_hold_progress():
     c.decide(40, 50, S)                       # 50 s held
     c.decide(70, 51, S); c.commit(70)         # boost
     assert c.decide(40, 52, S)[2] == 59       # hold starts over
+
+
+def test_ilo_setting_names_are_read_under_new_names():
+    import json
+    with open(config.SETTINGS_PATH, "w") as f:
+        json.dump({"ilo_baseline_pct": 35, "ilo_poll_sec": 7}, f)
+    config._cache["mtime"] = None
+    s = config.load()
+    assert s["board_baseline_pct"] == 35 and s["fan_poll_sec"] == 7
+    assert "ilo_baseline_pct" not in s and "ilo_poll_sec" not in s

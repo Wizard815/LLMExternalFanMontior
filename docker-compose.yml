@@ -1,8 +1,11 @@
+# Fan Monitor (ATX) for codebox: drives motherboard fans from the MI50's temperature.
+# Board: MSI PRO B760-P WIFI DDR4, fan chip NCT6687D with the nct6687 driver
+# (https://github.com/Fred78290/nct6687d, DKMS) loaded on the host.
 services:
-  fan-bridge:
+  fan-monitor:
     build: .
-    image: fan-bridge:latest
-    container_name: fan-bridge
+    image: fan-monitor-atx:latest
+    container_name: fan-monitor
     restart: unless-stopped
 
     # Unhealthy when the fan loop has not polled for 30 s (stuck or crashed).
@@ -20,49 +23,45 @@ services:
     group_add:
       - video
 
+    # On a normal stop the fans are handed back to the board (pwmN_enable = 2).
+    stop_grace_period: 15s
+
     # Dashboard: http://<host>:5000
     ports:
       - "5000:5000"
 
     environment:
-      - ILO_HOST=CHANGE_ME              # your iLO IP or hostname (required)
-      - ILO_VERIFY_SSL=false            # iLO's self-signed cert; true if you've installed a real one
-      - ILO_SECRETS_PATH=/run/secrets/ilo_creds.json
       - SETTINGS_PATH=/data/settings.json
-      - HSA_OVERRIDE_GFX_VERSION=9.0.6  # lets rocm-smi (fallback sensor path) enumerate gfx906
+      - HSA_OVERRIDE_GFX_VERSION=9.0.6   # lets rocm-smi (fallback sensor path) enumerate gfx906
+      # Fan chip: hwmon name, where its sysfs dir is mounted, and which PWM channels to drive.
+      # Find channels with: for f in /sys/class/hwmon/hwmon*/fan*_label; do echo "$f: $(cat $f)"; done
+      - ATX_HWMON=nct6687
+      - ATX_HWMON_ROOTS=/fanchip
+      - ATX_FANS=4,6                      # System Fan #2 (MI50 fan) and System Fan #4
+      - ATX_AMBIENT_LABEL=System
       # Optional memory clock step at container start (mclk.py), off by default.
-      # Set a target MHz and the PCI addresses of the GPUs to change, e.g.:
-      #   FAN_BRIDGE_MCLK=1180
-      #   FAN_BRIDGE_MCLK_PCI=0000:03:00.0,0000:04:00.0
       - FAN_BRIDGE_MCLK=off
       - FAN_BRIDGE_MCLK_PCI=
       # Thermal guard (guard.py, off until guard_enabled is set on the dashboard or
       # in settings.json): at guard_limit_c it restarts/stops guard_containers
-      # through the restart-only proxy below. Remove both lines to keep it log-only.
-      - GUARD_DOCKER_URL=http://fan-bridge-docker-proxy:2375
+      # (e.g. llama-rocm) through the restart-only proxy below.
+      - GUARD_DOCKER_URL=http://fan-monitor-docker-proxy:2375
 
     volumes:
-      - ./secrets/ilo_creds.json:/run/secrets/ilo_creds.json:ro
       - ./data:/data   # settings.json persists here across rebuilds/restarts
-      # Optional, needed for perf-on-demand and the MCLK step: one writable sysfs
-      # device dir per GPU. Use the colon-free /sys/class/drm/cardN/device path
-      # (find yours with: ls -l /sys/class/drm/card*/device). perf.py and mclk.py
-      # only touch dirs whose PCI id is an MI50/MI60 (and, for MCLK, in FAN_BRIDGE_MCLK_PCI).
-      # - type: bind
-      #   source: /sys/class/drm/card1/device
-      #   target: /gpu/card1
-      # - type: bind
-      #   source: /sys/class/drm/card2/device
-      #   target: /gpu/card2
+      # The fan chip's sysfs dir, writable, so pwmN / pwmN_enable can be set. Docker mounts
+      # /sys read-only, so this one dir is bound read-write. Find yours with:
+      #   readlink -f /sys/class/hwmon/hwmon*/device | grep nct6687
+      - type: bind
+        source: /sys/devices/platform/nct6687.2592
+        target: /fanchip
 
   # Restart-only Docker API for the thermal guard: POST
   # /containers/<name>/(stop|restart|kill) and nothing else - no listing, no
-  # create, no exec, no images. (The proxy checks POST before ALLOW_RESTARTS,
-  # so POST=1 is needed; CONTAINERS stays 0 or every /containers path opens.)
-  # Not published; only fan-bridge can reach it.
-  fan-bridge-docker-proxy:
+  # create, no exec, no images. Not published; only fan-monitor can reach it.
+  fan-monitor-docker-proxy:
     image: tecnativa/docker-socket-proxy:v0.5.0
-    container_name: fan-bridge-docker-proxy
+    container_name: fan-monitor-docker-proxy
     restart: unless-stopped
     environment:
       CONTAINERS: 0

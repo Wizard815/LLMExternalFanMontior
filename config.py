@@ -21,11 +21,11 @@ CURVE_TEMP_MAX = 110
 CURVE_POINTS = 6
 
 # Default curve on control temp (junction, or HBM + mem_offset_c).
-# Below the first point the script has no opinion and iLO runs the fans.
-# A floor below what iLO is already running does nothing, so the low end of
-# the curve is cheap insurance; it only bites once it climbs past iLO's own
-# speed (usually 15-25% on an ML350 Gen10).
-DEFAULT_CURVE = [[60, 15], [70, 25], [78, 35], [84, 50], [90, 70], [96, 100]]
+# Below the first point the script has no opinion and the board runs the fans.
+# A floor below what the board is already running does nothing. Tuned for codebox
+# (MSI PRO B760-P, MI50 in a cramped case): the board idles System Fan #2/#4 at
+# ~60%, and the MI50 heats ~1 C/s under load, so the curve is steep and early.
+DEFAULT_CURVE = [[50, 60], [60, 70], [67, 80], [73, 90], [78, 100], [85, 100]]
 
 # A preset is a named fan profile: these keys, applied together.
 PRESET_KEYS = ("thresholds", "load_floor_pct", "predict_sec", "hold_sec", "step_down_pct", "step_down_sec")
@@ -33,20 +33,20 @@ PRESET_KEYS = ("thresholds", "load_floor_pct", "predict_sec", "hold_sec", "step_
 # Built-ins (always available, can't be overwritten or deleted).
 BUILTIN_PRESETS = {
     "Quiet": {
-        "thresholds": [[66, 15], [75, 22], [82, 30], [88, 45], [93, 65], [98, 100]],
-        "load_floor_pct": 30, "predict_sec": 2, "hold_sec": 30, "step_down_pct": 5, "step_down_sec": 10,
+        "thresholds": [[55, 60], [65, 70], [72, 80], [78, 90], [83, 100], [88, 100]],
+        "load_floor_pct": 70, "predict_sec": 3, "hold_sec": 30, "step_down_pct": 5, "step_down_sec": 10,
     },
     "Balanced": {
         "thresholds": DEFAULT_CURVE,
-        "load_floor_pct": 40, "predict_sec": 3, "hold_sec": 60, "step_down_pct": 5, "step_down_sec": 15,
+        "load_floor_pct": 80, "predict_sec": 4, "hold_sec": 60, "step_down_pct": 5, "step_down_sec": 15,
     },
     "Performance": {
-        "thresholds": [[55, 20], [65, 30], [72, 40], [80, 55], [87, 75], [93, 100]],
-        "load_floor_pct": 50, "predict_sec": 4, "hold_sec": 90, "step_down_pct": 5, "step_down_sec": 20,
+        "thresholds": [[45, 65], [55, 75], [62, 85], [68, 95], [73, 100], [80, 100]],
+        "load_floor_pct": 90, "predict_sec": 5, "hold_sec": 90, "step_down_pct": 5, "step_down_sec": 20,
     },
     "Max cooling": {
-        "thresholds": [[45, 40], [55, 50], [65, 60], [75, 75], [83, 90], [88, 100]],
-        "load_floor_pct": 70, "predict_sec": 5, "hold_sec": 180, "step_down_pct": 5, "step_down_sec": 30,
+        "thresholds": [[40, 80], [48, 90], [55, 100], [65, 100], [75, 100], [85, 100]],
+        "load_floor_pct": 100, "predict_sec": 5, "hold_sec": 180, "step_down_pct": 5, "step_down_sec": 30,
     },
 }
 
@@ -58,25 +58,25 @@ DEFAULTS = {
     # before junction spikes 20+ C. 0 floor = off.
     "load_power_w": 100,
     "load_busy_pct": 50,
-    "load_floor_pct": 40,
+    "load_floor_pct": 80,
 
     # Fast up, slow down. After the floor stops being needed it holds for
     # hold_sec, then drops step_down_pct every step_down_sec until it reaches
-    # min_fan_pct (handed back to iLO).
+    # min_fan_pct (handed back to the board's own curve).
     "hold_sec": 60,
     "step_down_sec": 15,
     "step_down_pct": 5,
     "min_fan_pct": 0,
-    # What iLO runs the fans at on its own. 0 = learn it from the readback.
+    # What the board runs the driven fans at on its own. 0 = learn it from the readback.
     # A minimum at or below this changes nothing, so control is handed back
     # as soon as stepping down would go below it.
-    "ilo_baseline_pct": 0,
-    # Round the target UP to this many %, so the floor isn't re-PATCHed for
-    # every 1% wiggle (iLO PATCHes take ~0.5-2 s each).
+    "board_baseline_pct": 0,
+    # Round the target UP to this many %, so the fans aren't rewritten for
+    # every 1% wiggle.
     "quantize_pct": 5,
 
     "poll_sec": 0.5,             # sysfs reads take ~1 ms, so this is cheap
-    "ilo_poll_sec": 5,           # how often to read actual fan speeds back from iLO
+    "fan_poll_sec": 2,           # how often to read actual fan speeds back from the board
 
     # HBM limit is ~94 C vs ~105 C junction, so HBM counts as this much hotter.
     # null = ignore HBM.
@@ -113,8 +113,8 @@ SCHEMA = {
     "quantize_pct": (int, 1, 25),
     "poll_sec": (float, 0.2, 30),
     "predict_sec": (float, 0, 15),
-    "ilo_baseline_pct": (int, 0, 100),
-    "ilo_poll_sec": (float, 2, 120),
+    "board_baseline_pct": (int, 0, 100),
+    "fan_poll_sec": (float, 1, 120),
     "mem_offset_c": (float, 0, 40),     # also accepts None
     "failsafe_fan_pct": (int, 20, 100),
     "failsafe_after_polls": (int, 1, 60),
@@ -185,8 +185,13 @@ def _coerce(key, value):
     return v
 
 
+# Setting names from the iLO version of fan-bridge, read under their new names.
+_RENAMED = {"ilo_baseline_pct": "board_baseline_pct", "ilo_poll_sec": "fan_poll_sec"}
+
+
 def _normalize(data: dict) -> dict:
     out = copy.deepcopy(DEFAULTS)
+    data = {_RENAMED.get(k, k): v for k, v in data.items()}
     for k, v in data.items():
         if k in _OBSOLETE:
             continue
