@@ -90,6 +90,25 @@ at all: they hang off the system board and only iLO drives them. A minimum
 below what iLO is already running has no effect, which is why the dashboard
 shows the actual fan speeds next to it.
 
+## What else iLO 5 can do (probe)
+
+`tools/ilo_probe.py` asks the iLO what it allows:
+
+```bash
+docker exec -it fan-bridge python3 tools/ilo_probe.py           # read-only
+docker exec -it fan-bridge python3 tools/ilo_probe.py --write   # pause fan-bridge first, GPUs idle
+```
+
+It lists every fan, the `Oem.Hpe` fan settings this firmware has, and with
+`--write` tries `FanPercentAdjust` (system-wide +/- %, in HPE's iLO 5 3.x
+schema) at -10 and +10 and a per-fan PATCH, then restores everything. The
+report goes to `/data/ilo_probe.json`.
+
+What goes wrong: per-fan PATCHes are refused on iLO 5 (`PropertyNotWritable`).
+The patched firmware that allows per-fan control exists only for iLO 4
+(Gen8/Gen9). The host OS can't reach the fans at all, and the BIOS only has
+Thermal Configuration (Optimal, Increased, Maximum, Enhanced CPU cooling).
+
 ## Setup
 
 1. **Create an iLO user** for the script (not Administrator) with the
