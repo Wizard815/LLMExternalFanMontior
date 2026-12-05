@@ -103,3 +103,22 @@ def test_presets_roundtrip():
         pass
     s = config.delete_preset("Mine")
     assert "Mine" not in s["presets"]
+
+
+def test_rising_jitter_pauses_but_does_not_restart_hold():
+    c = loop.FloorController(); c.adopt(100, 0)
+    t = 0.0
+    for i in range(400):                      # 200 s of polls, every other one "rising"
+        t += 0.5
+        d, ph, _ = c.decide(5, t, S, rising=(i % 2 == 0))
+        c.commit(d)
+        if ph == "ramp":
+            break
+    assert ph == "ramp" and t < 130           # 60 s of non-rising time ~= 120 s wall clock
+
+
+def test_boost_resets_hold_progress():
+    c = loop.FloorController(); c.adopt(60, 0)
+    c.decide(40, 50, S)                       # 50 s held
+    c.decide(70, 51, S); c.commit(70)         # boost
+    assert c.decide(40, 52, S)[2] == 59       # hold starts over

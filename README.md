@@ -117,6 +117,40 @@ Environment (compose): `ILO_HOST`, `ILO_VERIFY_SSL`, `ILO_SECRETS_PATH`,
 `SETTINGS_PATH`, `FAN_BRIDGE_MCLK` (MHz, or `off`), `FAN_BRIDGE_MCLK_PCI`
 (comma-separated PCI addresses), `FAN_BRIDGE_MCLK_WAIT_SEC` (default 1800).
 
+## Thermal guard (optional)
+
+A last line of defence behind the fan curve, off by default. When any GPU's
+junction temperature reaches `guard_limit_c` (default 95 °C), `guard.py`
+restarts (or stops) the containers in `guard_containers`, so a runaway
+inference job is cut off even if the fans cannot keep up. Restart suits
+on-demand engines such as Argos sidecars: the model is killed, the container's
+sshd comes straight back, and the next request loads it again once the card
+has cooled.
+
+- It acts once per overheat: after a trip it waits until every card is back
+  below the limit, and at least `guard_cooldown_sec` (default 60 s), before it
+  can trip again. No restart loops.
+- It acts on every container in `guard_containers` (a restart starts a stopped
+  one, so list only containers that are meant to be running).
+- It talks to Docker through `fan-bridge-docker-proxy`, a socket proxy that
+  allows only `POST /containers/<name>/(stop|restart|kill)` (`POST=1`,
+  `ALLOW_RESTARTS=1`, `CONTAINERS=0`): no listing, no create, no exec, no
+  images. The proxy checks `POST` before `ALLOW_RESTARTS`, so `POST=0` would
+  refuse the restart; `CONTAINERS=1` would open every `/containers` path.
+  Leave `GUARD_DOCKER_URL` unset and the guard only logs what it would have done.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `guard_enabled` | `false` | Turn the guard on |
+| `guard_limit_c` | `95` | Junction temperature that trips it (60–110) |
+| `guard_cooldown_sec` | `60` | Shortest time between two trips |
+| `guard_action` | `restart` | `restart` or `stop` |
+| `guard_containers` | `[]` | Container names, e.g. `["quartz", "llaminar", "maya"]` |
+
+Set them with `POST /api/settings`, e.g.
+`curl -X POST -H 'Content-Type: application/json' -d '{"guard_enabled":true,"guard_containers":["quartz","llaminar","maya"]}' http://<host>:5000/api/settings`.
+`/api/state` shows `guard_trips`, `guard_armed` and `guard_last_result`.
+
 ## Notes
 
 - Tests: `python3 -m pytest tests`.
