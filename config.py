@@ -20,71 +20,103 @@ CURVE_TEMP_MIN = 30
 CURVE_TEMP_MAX = 110
 CURVE_POINTS = 6
 
-# Default curve on control temp (junction, or HBM + mem_offset_c).
-# Below the first point the script has no opinion and iLO runs the fans.
-# A floor below what iLO is already running does nothing, so the low end of
-# the curve is cheap insurance; it only bites once it climbs past iLO's own
-# speed (usually 15-25% on an ML350 Gen10).
-DEFAULT_CURVE = [[60, 15], [70, 25], [78, 35], [84, 50], [90, 70], [96, 100]]
+# GPU temperature targets (Celsius). fan-bridge holds the hottest sensor at or
+# under its target with the least fan it can: it only raises the iLO fan
+# minimum once a GPU goes over target, and lowers it again once there is room.
+# MI50 junction throttles around 100-105 C and HBM2 is rated to ~95 C, so
+# 85 C on both still leaves 10+ C of room. A card's own crit limit (sysfs
+# temp*_crit) always caps the target at crit - CRIT_MARGIN_C.
+DEFAULT_TARGET_C = 85
+DEFAULT_HBM_TARGET_C = 85
+CRIT_MARGIN_C = 5
 
 # JBOD drive-bay fans (ESP32, see jbod.py). Drive temps, not GPU temps: HDDs
 # are happiest under ~40 C and most are rated to 55-60 C.
 DEFAULT_JBOD_CURVE = [[30, 25], [35, 30], [38, 40], [41, 55], [45, 80], [48, 100]]
 
 # A preset is a named fan profile: these keys, applied together.
-PRESET_KEYS = ("thresholds", "load_floor_pct", "predict_sec", "hold_sec", "step_down_pct", "step_down_sec")
+PRESET_KEYS = ("target_c", "hbm_target_c", "deadband_c", "busy_floor_pct",
+               "predict_sec", "hold_sec", "step_down_pct", "step_down_sec")
 
 # Built-ins (always available, can't be overwritten or deleted).
 BUILTIN_PRESETS = {
     "Quiet": {
-        "thresholds": [[66, 15], [75, 22], [82, 30], [88, 45], [93, 65], [98, 100]],
-        "load_floor_pct": 30, "predict_sec": 2, "hold_sec": 30, "step_down_pct": 5, "step_down_sec": 10,
+        "target_c": 90, "hbm_target_c": 88, "deadband_c": 6, "busy_floor_pct": 0,
+        "predict_sec": 2, "hold_sec": 30, "step_down_pct": 5, "step_down_sec": 15,
     },
     "Balanced": {
-        "thresholds": DEFAULT_CURVE,
-        "load_floor_pct": 40, "predict_sec": 3, "hold_sec": 60, "step_down_pct": 5, "step_down_sec": 15,
+        "target_c": DEFAULT_TARGET_C, "hbm_target_c": DEFAULT_HBM_TARGET_C, "deadband_c": 5, "busy_floor_pct": 0,
+        "predict_sec": 3, "hold_sec": 45, "step_down_pct": 5, "step_down_sec": 20,
     },
     "Performance": {
-        "thresholds": [[55, 20], [65, 30], [72, 40], [80, 55], [87, 75], [93, 100]],
-        "load_floor_pct": 50, "predict_sec": 4, "hold_sec": 90, "step_down_pct": 5, "step_down_sec": 20,
+        "target_c": 78, "hbm_target_c": 80, "deadband_c": 5, "busy_floor_pct": 30,
+        "predict_sec": 4, "hold_sec": 90, "step_down_pct": 5, "step_down_sec": 20,
     },
     "Max cooling": {
-        "thresholds": [[45, 40], [55, 50], [65, 60], [75, 75], [83, 90], [88, 100]],
-        "load_floor_pct": 70, "predict_sec": 5, "hold_sec": 180, "step_down_pct": 5, "step_down_sec": 30,
+        "target_c": 70, "hbm_target_c": 72, "deadband_c": 4, "busy_floor_pct": 60,
+        "predict_sec": 5, "hold_sec": 180, "step_down_pct": 5, "step_down_sec": 30,
     },
 }
 
 DEFAULTS = {
-    "thresholds": DEFAULT_CURVE,
+    # Targets: the hottest junction and the hottest HBM are each held at or
+    # under these. Over target -> the fan minimum goes up; more than
+    # deadband_c under it (and not heating up) -> it comes back down.
+    "target_c": DEFAULT_TARGET_C,
+    "hbm_target_c": DEFAULT_HBM_TARGET_C,
+    "deadband_c": 5,
+    # This far over a target the fans go straight to 100 %.
+    "emergency_over_c": 8,
+    # Going up: every raise_every_sec while over target, add raise_pct_per_c
+    # for each degree over (at least quantize_pct, at most 25 %). The first
+    # raise starts from what iLO is already running, so taking over never
+    # dips or stalls.
+    "raise_every_sec": 5,
+    "raise_pct_per_c": 2.5,
     "predict_sec": 3,            # look ahead along a rising temperature this many seconds (0 = off)
 
-    # Load trigger: power/busy jump the moment work starts, about a second
-    # before junction spikes 20+ C. 0 floor = off.
+    # Coming down: once there is room, hold for hold_sec, then drop
+    # step_down_pct every step_down_sec. While the GPUs are busy the steps
+    # come 3x slower (no sawtooth mid-answer); once they are idle (no model
+    # loaded per Argos, or no load locally) hold is skipped and steps come
+    # every idle_step_down_sec. As soon as the next step would be at or
+    # below what iLO runs on its own, control goes back to iLO.
+    "hold_sec": 45,
+    "step_down_sec": 20,
+    "step_down_pct": 5,
+    "idle_step_down_sec": 5,
+    # Under bursty work (a chat, an agent loop) a speed that turned out too
+    # low is remembered, and the fans don't step below it again until the
+    # GPUs have had no work this long (or Argos says nothing is loaded).
+    # With no work and the GPUs 2 x deadband_c under target, steps come every
+    # idle_step_down_sec too.
+    "remember_sec": 60,
+
+    # Busy = a GPU at or above these (read every poll from sysfs), or a
+    # request in flight / a model loading per Argos. Optional minimum while
+    # busy, to spin the fans up before the heat arrives (0 = off: quietest).
     "load_power_w": 100,
     "load_busy_pct": 50,
-    "load_floor_pct": 40,
+    "busy_floor_pct": 0,
 
-    # Fast up, slow down. After the floor stops being needed it holds for
-    # hold_sec, then drops step_down_pct every step_down_sec until it reaches
-    # min_fan_pct (handed back to iLO).
-    "hold_sec": 60,
-    "step_down_sec": 15,
-    "step_down_pct": 5,
     "min_fan_pct": 0,
     # What iLO runs the fans at on its own. 0 = learn it from the readback.
-    # A minimum at or below this changes nothing, so control is handed back
-    # as soon as stepping down would go below it.
     "ilo_baseline_pct": 0,
-    # Round the target UP to this many %, so the floor isn't re-PATCHed for
+    # Round the minimum UP to this many %, so the floor isn't re-PATCHed for
     # every 1% wiggle (iLO PATCHes take ~0.5-2 s each).
     "quantize_pct": 5,
+
+    # Optional: watch Argos (or llama-swap) for models loading, running and
+    # unloading, and requests in flight. Empty URL = off. The API key, if
+    # Argos needs one, goes in the ARGOS_API_KEY env var. argos_models: comma
+    # list of model-name fragments that run on these GPUs (empty = all).
+    "argos_url": "",
+    "argos_models": "",
+    "argos_poll_sec": 2,
 
     "poll_sec": 0.5,             # sysfs reads take ~1 ms, so this is cheap
     "ilo_poll_sec": 5,           # how often to read actual fan speeds back from iLO
 
-    # HBM limit is ~94 C vs ~105 C junction, so HBM counts as this much hotter.
-    # null = ignore HBM.
-    "mem_offset_c": 11,
     "failsafe_fan_pct": 60,
     "failsafe_after_polls": 5,
 
@@ -110,14 +142,25 @@ DEFAULTS = {
     "jbod_hold_sec": 120,
     "jbod_step_down_pct": 5,
     "jbod_step_down_sec": 30,
-    "jbod_poll_sec": 5,               # user presets: name -> {PRESET_KEYS}
+    "jbod_poll_sec": 5,
 }
 
 # key -> (type, min, max). None bounds = unbounded.
 SCHEMA = {
+    "target_c": (float, 60, 95),
+    "hbm_target_c": (float, 60, 92),
+    "deadband_c": (float, 1, 20),
+    "emergency_over_c": (float, 3, 20),
+    "raise_every_sec": (float, 1, 60),
+    "raise_pct_per_c": (float, 0.5, 10),
+    "idle_step_down_sec": (float, 1, 600),
+    "remember_sec": (float, 0, 3600),
+    "busy_floor_pct": (int, 0, 100),
+    "argos_url": (str, None, 200),
+    "argos_models": (str, None, 500),
+    "argos_poll_sec": (float, 1, 60),
     "load_power_w": (float, 0, 400),
     "load_busy_pct": (float, 0, 100),
-    "load_floor_pct": (int, 0, 100),
     "hold_sec": (float, 0, 3600),
     "step_down_sec": (float, 1, 600),
     "step_down_pct": (int, 1, 100),
@@ -127,7 +170,6 @@ SCHEMA = {
     "predict_sec": (float, 0, 15),
     "ilo_baseline_pct": (int, 0, 100),
     "ilo_poll_sec": (float, 2, 120),
-    "mem_offset_c": (float, 0, 40),     # also accepts None
     "failsafe_fan_pct": (int, 20, 100),
     "failsafe_after_polls": (int, 1, 60),
     "perf_control": (bool, None, None),
@@ -148,11 +190,14 @@ SCHEMA = {
     "jbod_poll_sec": (float, 2, 60),
 }
 
-CURVE_KEYS = ("thresholds", "jbod_curve")
+CURVE_KEYS = ("jbod_curve",)
 
 # Keys from the old trigger/cooldown/held model. Dropped on load.
+# The 2026-12 overhaul replaced the GPU curve, load minimum and HBM offset
+# with targets; presets saved in the old shape are dropped too.
 _OBSOLETE = {"target_max_c", "max_fan_pct", "hysteresis_c", "cooldown_sec", "release_sec",
-             "idle_poll_sec", "active_poll_sec", "target_fan_ids", "thresholds_customized"}
+             "idle_poll_sec", "active_poll_sec", "target_fan_ids", "thresholds_customized",
+             "thresholds", "load_floor_pct", "mem_offset_c"}
 
 _lock = threading.Lock()
 _cache = {"mtime": None, "data": None}
@@ -178,8 +223,6 @@ def clean_curve(points) -> list:
 
 def _coerce(key, value):
     typ, lo, hi = SCHEMA[key]
-    if key == "mem_offset_c" and value in (None, "", "null"):
-        return None
     if typ is str:
         v = str(value if value is not None else "").strip()
         if isinstance(lo, tuple):          # choices
@@ -225,10 +268,9 @@ def _normalize(data: dict) -> dict:
 
 
 def _clean_preset(p: dict) -> dict:
-    out = {"thresholds": clean_curve(p["thresholds"])}
-    for k in PRESET_KEYS[1:]:
-        out[k] = _coerce(k, p.get(k, DEFAULTS[k]))
-    return out
+    if "target_c" not in p:
+        raise KeyError("old curve preset")
+    return {k: _coerce(k, p.get(k, DEFAULTS[k])) for k in PRESET_KEYS}
 
 
 def all_presets(settings: dict) -> dict:
@@ -306,7 +348,7 @@ def apply_preset(name: str) -> dict:
 
 
 def save_preset(name: str) -> dict:
-    """Save the current curve and timing as a named preset (overwrites a user preset of that name)."""
+    """Save the current targets and timing as a named preset (overwrites a user preset of that name)."""
     name = (name or "").strip()[:40]
     if not name:
         raise ValueError("preset needs a name")

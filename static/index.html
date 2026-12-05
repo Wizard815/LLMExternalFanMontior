@@ -63,6 +63,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; font-variant-numeric: tabular-nums; }
 .row .k { color: var(--text-2); }
 .bar { height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; margin: 2px 0 6px; }
+.bar.t { overflow: visible; } .bar.t > i { border-radius: 3px; }
 .bar > i { display: block; height: 100%; border-radius: 3px; background: var(--s1); transition: width .4s; }
 .bar.t > i { background: var(--good); } .bar.t.warn > i { background: var(--warn); } .bar.t.crit > i { background: var(--crit); }
 .fanrow { display: grid; grid-template-columns: 64px 1fr 40px; gap: 8px; align-items: center; font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -144,7 +145,7 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
       <div class="sub" id="iloSub"></div>
     </div>
     <div class="card">
-      <h2>Control temperature</h2>
+      <h2>Closest to target</h2>
       <div class="big" id="ctl">--<small>°F</small></div>
       <div class="sub" id="ctlSub">&nbsp;</div>
     </div>
@@ -154,6 +155,7 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
   <div class="grid g2 section">
     <div class="card">
       <h2>Control temperature, last 15 min</h2>
+      <div class="legend"><span style="--c:var(--s1)">Sensor closest to its target</span><span style="--c:var(--s2)">Its target</span></div>
       <div class="chart-wrap"><svg id="tempChart" viewBox="0 0 520 170"></svg><div class="tip" id="tempTip"></div></div>
     </div>
     <div class="card">
@@ -165,19 +167,18 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
 
   <div class="grid g2 section" id="gpus"></div>
 
-  <div class="card section">
-    <h2>GPU fan curve (iLO)</h2>
-    <div class="chips" id="presets"></div>
-    <div class="legend">
-      <span style="--c:var(--s1)">Curve (drag points)</span>
-      <span class="dash" style="--c:var(--s2)">Load minimum</span>
-      <span class="band" style="--c:var(--muted)">iLO on its own</span>
-      <span class="nomark">● Now</span><span class="nomark">○ Predicted</span>
+  <div class="grid g2 section">
+    <div class="card">
+      <h2>GPU targets (iLO fans)</h2>
+      <div class="chips" id="presets"></div>
+      <div class="settings" id="targets" style="grid-template-columns:minmax(0,1fr)"></div>
+      <p class="help">fan-bridge keeps the hottest junction and the hottest HBM at or under their targets with the least fan it can. Under target, iLO runs the fans on its own. Over it, the minimum goes up a step at a time, starting from what the fans already run. Under a long load it settles on one speed. Once there's room again it holds, steps down, and hands back to iLO. MI50: junction throttles around 100–105 °C (212–221 °F), HBM is rated to about 95 °C (203 °F). A card's own limit always caps the target 5 °C under it.</p>
     </div>
-    <div class="chart-wrap"><svg id="curve" viewBox="0 0 720 280" style="touch-action:none"></svg><div class="tip" id="curveTip"></div></div>
-    <div class="curve-pts" id="curvePts"></div>
-    <p class="help">X axis is the control temperature: the hottest of junction and HBM + offset, across both GPUs. Below the first point iLO runs the fans on its own. The fan minimum only has an effect above what iLO is already doing (grey band), so control is taken only above it and handed back as soon as stepping down would drop into it. Presets store the curve, load minimum, look-ahead and step-down timing.</p>
-    <div style="margin-top:8px"><button id="resetCurve">Reset curve</button></div>
+    <div class="card">
+      <h2>Models (Argos) <span class="tag" id="argosTag" style="text-transform:none;letter-spacing:0;margin-left:4px">off</span></h2>
+      <div id="argosBody" class="muted">Off. Set the Argos address under Behaviour → Argos to let fan-bridge see models load, run and unload.</div>
+      <p class="help">Optional. While a request is in flight or a model is loading, the fans don't step down mid-answer (and the busy minimum, if set, spins them up early). With nothing loaded they come down quickly. Without Argos, the GPUs' own power and busy % are used.</p>
+    </div>
   </div>
 
   <h2 class="section" style="font-size:13px;color:var(--text-2);text-transform:uppercase;letter-spacing:.04em;margin:20px 0 8px">JBOD drive bays <span class="pill" id="jbPill" style="margin-left:6px;text-transform:none;letter-spacing:0"><span class="dot" id="jbDot"></span><span id="jbText">--</span></span></h2>
@@ -236,9 +237,7 @@ const NS = 'http://www.w3.org/2000/svg';
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const fmt = (v, d = 0) => v == null ? '--' : Number(v).toFixed(d);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let S = null, ST = null, JB = null, hist = [], lastHistTs = 0, dragging = null;
-const DEFAULT_CURVE = [[60,15],[70,25],[78,35],[84,50],[90,70],[96,100]];
-const T_MIN = 30, T_MAX = 110;
+let S = null, ST = null, JB = null, hist = [], lastHistTs = 0;
 // Everything from the server is Celsius; only what's shown (and typed) is converted.
 const isF = () => !S || S.temp_unit !== 'C';
 const toU = c => c == null ? null : isF() ? c * 9 / 5 + 32 : c;
@@ -271,18 +270,25 @@ async function api(path, body, again = true) {
   return j;
 }
 async function saveSettings(partial, msg = 'Saved') {
-  try { const j = await api('/api/settings', partial); S = j.settings; toast(msg); renderPresets(); renderCurve(); }
+  try { const j = await api('/api/settings', partial); S = j.settings; toast(msg); renderPresets(); fillSettings(); }
   catch (e) { toast('Save failed: ' + e.message); }
 }
 
 // ---------- settings form ----------
+const TARGET_FIELDS = [
+  ['', '', [['target_c', 'Junction target', 'temp'], ['hbm_target_c', 'HBM target', 'temp'], ['deadband_c', 'Room before stepping down', 'dT']]],
+];
 const FIELDS = [
-  ['Taking over', 'Load raises the minimum the moment a GPU gets busy, before the heat arrives. Look-ahead uses how fast the temperature is climbing to act early.', [
-    ['load_floor_pct', 'Load minimum', '%'], ['load_power_w', 'Power at or above', 'W'], ['load_busy_pct', 'Or busy at or above', '%'], ['predict_sec', 'Look ahead', 's']]],
-  ['Handing back', 'Hold first (the timer waits while temps are still rising), then step down. Below what iLO already runs, control goes straight back to iLO.', [
-    ['hold_sec', 'Hold before stepping', 's'], ['step_down_pct', 'Step size', '%'], ['step_down_sec', 'Every', 's'], ['min_fan_pct', 'Idle minimum', '%'], ['ilo_baseline_pct', 'iLO on its own (0 = learn)', '%']]],
-  ['Safety', 'HBM runs out of headroom before junction (~94 vs ~105 °C, 201 vs 221 °F), so it counts as this much hotter.', [
-    ['mem_offset_c', 'HBM offset', 'dT'], ['failsafe_fan_pct', 'Sensors lost →', '%'], ['failsafe_after_polls', 'After missed polls', ''], ['quantize_pct', 'Round up to', '%']]],
+  ['Going up', 'Over target, the minimum goes up this much per degree over, every few seconds; the first step starts from what the fans already run. Look-ahead acts on a fast climb before it crosses the target.', [
+    ['raise_pct_per_c', 'Per degree over', '%'], ['raise_every_sec', 'At most every', 's'], ['predict_sec', 'Look ahead', 's'],
+    ['busy_floor_pct', 'Minimum while busy (0 = off)', '%'], ['load_power_w', 'Busy: power ≥', 'W'], ['load_busy_pct', 'or GPU busy ≥', '%']]],
+  ['Coming down', 'Hold after the last time it was over target, then step. While busy steps come 3× slower; with nothing loaded, or no work and well under target, every few seconds. A speed that proved too low under bursty work is kept until the GPUs have had no work for "Remember". At or below what iLO runs on its own, control goes back to iLO.', [
+    ['hold_sec', 'Hold before stepping', 's'], ['step_down_pct', 'Step size', '%'], ['step_down_sec', 'Every', 's'], ['idle_step_down_sec', 'Every, when idle', 's'],
+    ['remember_sec', 'Remember', 's'], ['min_fan_pct', 'Idle minimum', '%'], ['ilo_baseline_pct', 'iLO on its own (0 = learn)', '%']]],
+  ['Safety', 'This far over a target the fans go straight to 100 %. If the GPU sensors vanish, the failsafe minimum is set.', [
+    ['emergency_over_c', 'Emergency at target +', 'dT'], ['failsafe_fan_pct', 'Sensors lost →', '%'], ['failsafe_after_polls', 'After missed polls', ''], ['quantize_pct', 'Round up to', '%']]],
+  ['Argos (optional)', 'Address of Argos (or llama-swap), e.g. http://argos:8080 on the same Docker network. Models: comma list of name fragments that run on these MI50s (empty = every model, including ones on other cards or GPU nodes). An API key goes in the ARGOS_API_KEY env var.', [
+    ['argos_url', 'Address', 'text'], ['argos_models', 'Models on these GPUs', 'text'], ['argos_poll_sec', 'Check every', 's']]],
   ['GPU perf on demand', 'Locks clocks high while the GPUs are in use, back to auto after the idle time. Needs the writable sysfs mounts.', [
     ['perf_control', 'Enabled', 'bool'], ['perf_idle_sec', 'Idle before auto', 's'], ['perf_busy_pct', 'Active: busy ≥', '%'], ['perf_power_w', 'or power ≥', 'W']]],
   ['JBOD fans (ESP32)', 'ESP32 address: use its IP (containers usually can\'t resolve .local). Drives: comma list of Unraid names (disk3), devices (sdf) or serial fragments. Empty = auto. Source "unraid" reads disks.ini; "smartctl" needs a privileged container.', [
@@ -291,11 +297,11 @@ const FIELDS = [
     ['jbod_step_down_pct', 'Step size', '%'], ['jbod_step_down_sec', 'Every', 's'], ['jbod_poll_sec', 'Update every', 's']]],
   ['Polling', 'GPU reads are ~1 ms, so fast polling is cheap. iLO writes run on their own thread and never delay a read.', [['poll_sec', 'GPU sensors every', 's'], ['ilo_poll_sec', 'iLO fan readback every', 's']]],
 ];
-function buildSettings() {
-  const root = $('settings'); root.innerHTML = '';
-  for (const [title, help, fields] of FIELDS) {
+function buildFields(root, groups) {
+  root.innerHTML = '';
+  for (const [title, help, fields] of groups) {
     const box = document.createElement('div');
-    box.innerHTML = `<div style="font-weight:600;margin-bottom:4px">${title}</div>`;
+    if (title) box.innerHTML = `<div style="font-weight:600;margin-bottom:4px">${title}</div>`;
     for (const [key, label, unit] of fields) {
       if (unit === 'text' || unit.startsWith('select:')) {
         const d = document.createElement('label'); d.className = 'field wide';
@@ -309,6 +315,7 @@ function buildSettings() {
       } else {
         const d = document.createElement('label'); d.className = 'field';
         d.innerHTML = unit === 'dT' ? `<span>${label}</span><span class="unit" data-u="°" data-dt="1"><input type="number" step="any" data-k="${key}" data-t="dt"></span>`
+          : unit === 'temp' ? `<span>${label}</span><span class="unit" data-u="°"><input type="number" step="1" data-k="${key}" data-t="temp"></span>`
           : `<span>${label}</span><span class="unit" data-u="${unit}"><input type="number" step="any" data-k="${key}"></span>`;
         box.appendChild(d);
       }
@@ -318,17 +325,20 @@ function buildSettings() {
   }
   root.addEventListener('change', e => {
     const k = e.target.dataset.k; if (!k) return;
-    const v = e.target.type === 'checkbox' ? e.target.checked : e.target.dataset.t === 'text' ? e.target.value : e.target.value === '' ? null
-      : e.target.dataset.t === 'dt' ? Math.round(Number(e.target.value) / (isF() ? 1.8 : 1) * 10) / 10 : Number(e.target.value);
+    const t = e.target.dataset.t, n = Number(e.target.value);
+    const v = e.target.type === 'checkbox' ? e.target.checked : t === 'text' ? e.target.value : e.target.value === '' ? null
+      : t === 'dt' ? Math.round(n / (isF() ? 1.8 : 1) * 10) / 10 : t === 'temp' ? Math.round(fromU(n) * 10) / 10 : n;
     saveSettings({[k]: v});
   });
 }
+function buildSettings() { buildFields($('settings'), FIELDS); buildFields($('targets'), TARGET_FIELDS); }
 function fillSettings() {
-  document.querySelectorAll('#settings [data-k]').forEach(el => {
+  document.querySelectorAll('#settings [data-k], #targets [data-k]').forEach(el => {
     if (el === document.activeElement) return;
     const v = S[el.dataset.k];
     if (el.type === 'checkbox') el.checked = !!v;
     else if (el.dataset.t === 'dt') { el.value = v == null ? '' : Math.round(dT(v) * 10) / 10; el.parentNode.dataset.u = U(); }
+    else if (el.dataset.t === 'temp') { el.value = v == null ? '' : Math.round(toU(v)); el.parentNode.dataset.u = U(); }
     else el.value = v == null ? '' : v;
   });
   $('unitBtn').textContent = U();
@@ -338,7 +348,7 @@ function fillSettings() {
 
 // ---------- presets ----------
 async function presetAction(action, name, msg) {
-  try { const j = await api('/api/presets/' + action, {name}); S = j.settings; toast(msg); renderPresets(); renderCurve(); fillSettings(); }
+  try { const j = await api('/api/presets/' + action, {name}); S = j.settings; toast(msg); renderPresets(); fillSettings(); }
   catch (e) { toast(e.message); }
 }
 function renderPresets() {
@@ -352,7 +362,7 @@ $('presets').addEventListener('click', e => {
   const del = e.target.dataset.del;
   if (del) { e.stopPropagation(); if (confirm(`Delete preset "${del}"?`)) presetAction('delete', del, 'Deleted'); return; }
   if (e.target.id === 'savePreset') {
-    const name = prompt('Name for this preset (curve, load minimum, look-ahead, step-down timing):', S.active_preset && !(S.preset_list.find(p => p.name === S.active_preset) || {}).builtin ? S.active_preset : '');
+    const name = prompt('Name for this preset (targets, busy minimum, look-ahead, step-down timing):', S.active_preset && !(S.preset_list.find(p => p.name === S.active_preset) || {}).builtin ? S.active_preset : '');
     if (name) presetAction('save', name, `Saved "${name}"`);
     return;
   }
@@ -362,11 +372,10 @@ $('presets').addEventListener('click', e => {
 
 // ---------- status ----------
 const PHASES = {
-  starting: ['Starting', ''], ilo: ['iLO in control', 'good'], boost: ['Boosting', 'info'],
-  hold: ['Holding', 'info'], ramp: ['Stepping down', 'info'], failsafe: ['Failsafe: sensors lost', 'crit'], paused: ['Paused', 'warn'],
+  starting: ['Starting', ''], ilo: ['iLO in control', 'good'], raise: ['Raising', 'info'], steady: ['Holding speed', 'info'],
+  hold: ['Room again, waiting', 'info'], ramp: ['Stepping down', 'info'], emergency: ['Emergency: 100 %', 'crit'],
+  failsafe: ['Failsafe: sensors lost', 'crit'], paused: ['Paused', 'warn'],
 };
-// "HBM 70 + 11" (Celsius from the server) -> display unit
-const srcText = s => (s || '').replace(/HBM ([\d.]+) \+ ([\d.]+)/, (_, a, b) => `HBM ${tu(+a)} + ${Math.round(dT(+b))}°`);
 // Server text says "86°C" / "1.4°C/s"; rewrite it in the display unit.
 const cText = t => isF() ? String(t || '').replace(/(-?\d+(?:\.\d+)?) ?°C(\/s)?/g, (_, n, rate) =>
   rate ? `${dT(+n).toFixed(1)}°F/s` : `${tf(+n, n.includes('.') ? 1 : 0)}°F`) : String(t || '');
@@ -374,7 +383,7 @@ function tempClass(v, warnAt, critAt) { return v == null ? '' : v >= critAt ? 'c
 function renderStatus() {
   const st = ST;
   let [label, cls] = PHASES[st.phase] || [st.phase, ''];
-  if (st.phase === 'hold') label += ` · ${st.countdown_sec}s`;
+  if (st.phase === 'hold' || (st.phase === 'raise' && st.countdown_sec)) label += ` · ${st.countdown_sec}s`;
   if (st.phase === 'ramp' && st.countdown_sec) label += ` · next step ${st.countdown_sec}s`;
   if (st.dry_run) label += ' (dry run, no iLO)';
   $('phaseText').textContent = label; $('phaseDot').className = 'dot ' + cls;
@@ -383,13 +392,16 @@ function renderStatus() {
 
   $('floor').innerHTML = `${fmt(st.floor_pct)}<small>%</small>` + (st.pending_pct != null ? `<small> → ${st.pending_pct}%</small>` : '');
   const base = st.baseline_pct != null ? ` · iLO alone ~${st.baseline_pct}% (${st.baseline_source})` : ' · learning iLO baseline…';
-  $('floorSub').textContent = st.target_pct == null ? '' :
-    `Needed: ${st.target_pct}% · ${cText(st.reason)}` + (st.floor_pct > st.target_pct ? ' (holding higher)' : '') + base;
+  $('floorSub').textContent = (st.phase === 'ilo' ? 'Not needed: iLO runs the fans' : st.phase === 'failsafe' ? 'Sensors lost' : 'fan-bridge in control') + base;
   const L = st.latency;
   $('latPill').textContent = L ? `Response ${L.detect_to_applied_ms != null ? (L.detect_to_applied_ms / 1000).toFixed(2) + ' s' : '--'} · iLO write ${(L.patch_ms / 1000).toFixed(2)} s` : 'Response: no takeover yet';
 
-  $('ctl').innerHTML = `${tf(st.control_c, 1)}<small>${U()}</small>`;
-  $('ctlSub').textContent = st.control_card ? `${st.control_card} · ${srcText(st.control_source)}` + (st.rate_c_per_s >= 0.15 ? ` · rising ${dT(st.rate_c_per_s).toFixed(1)}${U()}/s → ${tu(st.predicted_c)}` : '') + (st.loaded_cards.length ? ` · under load: ${st.loaded_cards.join(', ')}` : '') : '';
+  $('ctl').innerHTML = `${tf(st.control_c, 1)}<small>${U()}</small>` + (st.control_target_c != null ? `<small> / ${tu(st.control_target_c)}</small>` : '');
+  $('ctlSub').textContent = st.control_card ? `${st.control_card} ${st.control_source}` +
+    (st.over_c != null ? (st.over_c > 0 ? ` · ${Math.round(dT(st.over_c))}° over target` : ` · ${Math.round(dT(-st.over_c))}° of room`) : '') +
+    (st.rate_c_per_s >= 0.15 ? ` · rising ${dT(st.rate_c_per_s).toFixed(1)}${U()}/s → ${tu(st.predicted_c)}` : '') +
+    (st.busy_why ? ` · ${st.busy_why}` : '') : '';
+  $('floorSub').title = cText(st.reason || '');
 
   const ilo = st.ilo || {};
   if (ilo.fans && ilo.fans.length) {
@@ -405,18 +417,36 @@ function renderStatus() {
 
   $('gpus').innerHTML = (st.gpus || []).map(g => {
     const loaded = (st.loaded_cards || []).includes(g.card);
-    const t = (name, v, w, c, max) => `<div class="row"><span class="k">${name}</span><span>${tf(v, 1)} ${U()}</span></div><div class="bar t ${tempClass(v, w, c)}"><i style="width:${v == null ? 0 : clamp((v - 25) / (max - 25) * 100, 0, 100)}%"></i></div>`;
-    return `<div class="card"><div class="gpu-head"><b>${esc(g.card)}</b><span class="tag">${loaded ? 'under load' : 'idle'}${g.pci ? ' · ' + esc(g.pci) : ''}</span></div>
-      ${t('Junction', g.junction_c, 85, 98, 105)}${t('HBM', g.memory_c, 80, 90, 95)}${t('Edge', g.edge_c, 75, 88, 100)}
+    const cap = (tgt, crit) => crit ? Math.min(tgt, crit - 5) : tgt;
+    const jT = cap(S.target_c, g.junction_crit_c), mT = cap(S.hbm_target_c, g.memory_crit_c), em = S.emergency_over_c;
+    const pos = (v, max) => clamp((v - 25) / (max - 25) * 100, 0, 100);
+    const t = (name, v, tgt, max, crit) => `<div class="row"><span class="k">${name}</span><span>${tf(v, 1)} ${U()}${tgt != null ? ` <span class="muted">/ ${tu(tgt)} target</span>` : ''}${crit ? ` <span class="muted">· limit ${tu(crit)}</span>` : ''}</span></div>
+      <div class="bar t ${tgt != null ? tempClass(v, tgt, tgt + em) : tempClass(v, 90, 100)}" style="position:relative"><i style="width:${v == null ? 0 : pos(v, max)}%"></i>${tgt != null ? `<b title="target" style="position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--text);left:${pos(tgt, max)}%"></b>` : ''}</div>`;
+    return `<div class="card"><div class="gpu-head"><b>${esc(g.card)}</b><span class="tag">${loaded ? 'under load' : 'no load'}${g.pci ? ' · ' + esc(g.pci) : ''}</span></div>
+      ${t('Junction', g.junction_c, jT, 110, g.junction_crit_c)}${t('HBM', g.memory_c, mT, 100, g.memory_crit_c)}${t('Edge', g.edge_c, null, 105, null)}
       <div class="row"><span class="k">Power</span><span>${fmt(g.power_w)} W</span></div>
       <div class="row"><span class="k">Busy</span><span>${fmt(g.busy_pct)} %</span></div>
       <div class="row"><span class="k">Memory clock (now / top)</span><span>${fmt(g.mclk_mhz)} / ${fmt(g.mclk_top_mhz)} MHz</span></div></div>`;
   }).join('') || '<div class="card muted">No GPU sensors read.</div>';
 
+  renderArgos(st.argos || {});
   $('log').textContent = cText((st.recent_log || []).slice().reverse().join('\n'));
   const perf = st.perf_mode ? `GPU perf: ${st.perf_mode}` + (st.perf_mode === 'high' && S.perf_control ? ` (${st.perf_idle_remaining_sec}s to auto)` : '') : '';
   const m = st.mclk || {};
   $('mclk').textContent = [perf, `MCLK step: ${m.target ? m.target + ' MHz, ' : 'off, '}${m.status || ''}`].filter(Boolean).join(' · ');
+}
+
+function renderArgos(a) {
+  const tag = $('argosTag'), body = $('argosBody');
+  if (!a.enabled) { tag.textContent = 'off'; return; }
+  tag.textContent = a.ok ? (a.busy ? 'busy' : a.idle ? 'nothing loaded' : 'loaded, waiting') : 'unreachable';
+  if (!a.ok) { body.className = 'err'; body.textContent = `Can't read Argos: ${a.error || '?'}. Using the GPUs' own load readings meanwhile.`; return; }
+  body.className = '';
+  const rows = (a.models || []).map(m => `<div class="row"><span>${esc(m.model)}</span><span class="tag">${esc(m.state === 'starting' ? 'loading' : m.state)}${(a.inflight_models || []).includes(m.model) ? ' · answering' : ''}</span></div>`).join('');
+  const what = a.busy ? 'Work on: the fans won\'t step down mid-answer' + (S.busy_floor_pct ? ` and stay at ${S.busy_floor_pct}% or more` : '') + '.'
+    : a.idle ? 'Nothing loaded: the fans come down quickly.' : 'Loaded, no requests: normal step-down.';
+  body.innerHTML = (rows || '<div class="muted">No model loaded' + (S.argos_models ? ' that matches "' + esc(S.argos_models) + '"' : '') + '.</div>') +
+    `<div class="sub">${a.inflight || 0} request${a.inflight === 1 ? '' : 's'} in flight${a.has_inflight_api === false ? ' (this server has no /api/inflight: only loading counts)' : ''} · ${what}</div>`;
 }
 
 // ---------- time-series charts (one y-axis each) ----------
@@ -555,92 +585,19 @@ function renderSelftest(esp) {
 $('jbReset').addEventListener('click', () => saveSettings({jbod_curve: DEFAULT_JB_CURVE}, 'JBOD curve reset'));
 
 function renderCharts() {
-  const temps = hist.map(h => toU(h[1])).filter(v => v != null), st = isF() ? 20 : 10;
+  const temps = hist.flatMap(h => [toU(h[1]), toU(h[4])]).filter(v => v != null), st = isF() ? 20 : 10;
   const lo = Math.floor((Math.min(...temps, toU(50)) - st / 2) / st) * st, hi = Math.ceil((Math.max(...temps, toU(80)) + st / 2) / st) * st;
   const ticks = []; for (let v = lo; v <= hi; v += (hi - lo > 4 * st ? 2 * st : st)) ticks.push(v);
-  timeChart($('tempChart'), $('tempTip'), 520, 170, [{i: 1, name: 'Control temp', color: 'var(--s1)', f: toU}], lo, hi, '°', ticks);
+  timeChart($('tempChart'), $('tempTip'), 520, 170, [{i: 1, name: 'Hottest vs target', color: 'var(--s1)', f: toU}, {i: 4, name: 'Its target', color: 'var(--s2)', f: toU}], lo, hi, '°', ticks);
   timeChart($('fanChart'), $('fanTip'), 520, 152,
     [{i: 2, name: 'Minimum set', color: 'var(--s1)'}, {i: 3, name: 'iLO actual', color: 'var(--s2)'}], 0, 100, '%', [0, 25, 50, 75, 100]);
 }
 
-// ---------- curve editor ----------
-let CW = 720; const CH = 280, cpL = 40, cpR = 16, cpT = 26, cpB = 28, cph = CH - cpT - cpB;
-const cpwOf = () => CW - cpL - cpR;
-const cx = t => cpL + (clamp(t, T_MIN, T_MAX) - T_MIN) / (T_MAX - T_MIN) * cpwOf();
-const cy = p => cpT + (1 - clamp(p, 0, 100) / 100) * cph;
 function curveAt(c, t) {
   if (t < c[0][0]) return 0;
   for (let i = 0; i < c.length - 1; i++) if (t < c[i + 1][0]) return Math.round(c[i][1] + (t - c[i][0]) / (c[i + 1][0] - c[i][0]) * (c[i + 1][1] - c[i][1]));
   return c[c.length - 1][1];
 }
-function renderCurve() {
-  if (!S) return;
-  const svg = $('curve'), c = S.thresholds; svg.innerHTML = '';
-  CW = svg.clientWidth || 720; svg.setAttribute('viewBox', `0 0 ${CW} ${CH}`);
-  for (const p of [0, 25, 50, 75, 100]) { el('line', {x1: cpL, x2: CW - cpR, y1: cy(p), y2: cy(p), stroke: 'var(--grid)'}, svg); el('text', {x: cpL - 6, y: cy(p) + 4, 'text-anchor': 'end'}, svg).textContent = p + '%'; }
-  for (const [c, v] of uTicks(T_MIN, T_MAX, CW < 500 ? 40 : 20, CW < 500 ? 20 : 10)) el('text', {x: cx(c), y: CH - 8, 'text-anchor': 'middle'}, svg).textContent = v + '°';
-  if (S.load_floor_pct > 0) {
-    el('line', {x1: cpL, x2: CW - cpR, y1: cy(S.load_floor_pct), y2: cy(S.load_floor_pct), stroke: 'var(--s2)', 'stroke-width': 1.5, 'stroke-dasharray': '5 4'}, svg);
-    el('text', {x: CW - cpR, y: cy(S.load_floor_pct) - 5, 'text-anchor': 'end'}, svg).textContent = `under load ≥ ${S.load_floor_pct}%`;
-  }
-  if (ST && ST.baseline_pct) {
-    el('rect', {x: cpL, y: cy(ST.baseline_pct), width: cpwOf(), height: cy(0) - cy(ST.baseline_pct), fill: 'var(--muted)', opacity: 0.14}, svg);
-    el('text', {x: cpL + 6, y: cy(ST.baseline_pct) - 5}, svg).textContent = `iLO on its own ~${ST.baseline_pct}%`;
-  }
-  const d = `M${cpL},${cy(0)}L${cx(c[0][0])},${cy(0)}` + c.map(([t, p]) => `L${cx(t)},${cy(p)}`).join('') + `L${CW - cpR},${cy(c[c.length - 1][1])}`;
-  el('path', {d, fill: 'none', stroke: 'var(--s1)', 'stroke-width': 2.5, 'stroke-linejoin': 'round'}, svg);
-  // live operating point
-  if (ST && ST.control_c != null) {
-    const t = ST.control_c, p = curveAt(c, t);
-    el('line', {x1: cx(t), x2: cx(t), y1: cpT, y2: CH - cpB, stroke: 'var(--axis)', 'stroke-dasharray': '2 3'}, svg);
-    el('circle', {cx: cx(t), cy: cy(p), r: 6, fill: 'var(--text)', stroke: 'var(--surface)', 'stroke-width': 2}, svg);
-    let label = `now ${tu(t)} → ${p}%`;
-    if (ST.predicted_c != null && ST.predicted_c - t >= 1) {
-      const pt = ST.predicted_c, pp = curveAt(c, pt);
-      el('circle', {cx: cx(pt), cy: cy(pp), r: 6, fill: 'var(--surface)', stroke: 'var(--text)', 'stroke-width': 2}, svg);
-      label += ` · predicted ${tu(pt)} → ${pp}%`;
-    }
-    el('text', {x: clamp(cx(t), cpL + 90, CW - cpR - 90), y: cpT - 10, 'text-anchor': 'middle', style: 'fill:var(--text);font-weight:600'}, svg).textContent = label;
-  }
-  c.forEach(([t, p], i) => {
-    const g = el('g', {style: 'cursor:grab'}, svg);
-    el('circle', {cx: cx(t), cy: cy(p), r: 16, fill: 'transparent'}, g);   // big hit target
-    el('circle', {cx: cx(t), cy: cy(p), r: dragging === i ? 8 : 6.5, fill: 'var(--s1)', stroke: 'var(--surface)', 'stroke-width': 2}, g);
-    if (dragging === i) el('text', {x: cx(t), y: cy(p) - 14, 'text-anchor': 'middle', style: 'fill:var(--text);font-weight:600'}, g).textContent = `${tu(t)} ${p}%`;
-    g.addEventListener('pointerdown', e => { dragging = i; svg.setPointerCapture(e.pointerId); e.preventDefault(); renderCurve(); });
-  });
-  if (!document.activeElement || !$('curvePts').contains(document.activeElement)) fillCurveInputs();
-}
-function fillCurveInputs() {
-  const box = $('curvePts');
-  if (!box.children.length) {
-    box.innerHTML = S.thresholds.map((_, i) => `<div><label>Point ${i + 1}</label><div class="pair">
-      <span class="unit field" style="display:block;padding:0" data-u="°"><input type="number" step="1" data-i="${i}" data-j="0"></span>
-      <span class="unit field" style="display:block;padding:0" data-u="%"><input type="number" step="1" data-i="${i}" data-j="1"></span></div></div>`).join('');
-    box.addEventListener('change', e => {
-      const i = +e.target.dataset.i, j = +e.target.dataset.j; if (isNaN(i)) return;
-      const c = S.thresholds.map(p => p.slice()); c[i][j] = j ? Number(e.target.value) : Math.round(fromU(Number(e.target.value)) * 10) / 10;
-      saveSettings({thresholds: c}, 'Curve saved');
-    });
-  }
-  box.querySelectorAll('input').forEach(inp => {
-    const v = S.thresholds[+inp.dataset.i][+inp.dataset.j]; inp.value = +inp.dataset.j ? v : Math.round(toU(v)); inp.parentNode.dataset.u = +inp.dataset.j ? '%' : U(); });
-}
-$('curve').addEventListener('pointermove', e => {
-  if (dragging === null) return;
-  const svg = $('curve'), r = svg.getBoundingClientRect();
-  const t = T_MIN + ((e.clientX - r.left) / r.width * CW - cpL) / cpwOf() * (T_MAX - T_MIN);
-  const p = (1 - ((e.clientY - r.top) / r.height * CH - cpT) / cph) * 100;
-  const c = S.thresholds, i = dragging;
-  const lo = i ? c[i - 1][0] + 1 : T_MIN, hi = i < c.length - 1 ? c[i + 1][0] - 1 : T_MAX;
-  const plo = i ? c[i - 1][1] : 0, phi = i < c.length - 1 ? c[i + 1][1] : 100;
-  c[i] = [clamp(Math.round(fromU(Math.round(toU(clamp(t, lo, hi)))) * 10) / 10, lo, hi), Math.round(clamp(p, plo, phi))];
-  renderCurve();
-});
-const endDrag = () => { if (dragging === null) return; dragging = null; renderCurve(); saveSettings({thresholds: S.thresholds}, 'Curve saved'); };
-$('curve').addEventListener('pointerup', endDrag);
-$('curve').addEventListener('pointercancel', endDrag);
-$('resetCurve').addEventListener('click', () => saveSettings({thresholds: DEFAULT_CURVE}, 'Curve reset'));
 $('unitBtn').addEventListener('click', () => saveSettings({temp_unit: isF() ? 'C' : 'F'}, isF() ? 'Showing °C' : 'Showing °F'));
 $('pauseBtn').addEventListener('click', () => saveSettings({paused: !S.paused}, S.paused ? 'Resumed' : 'Paused'));
 
@@ -649,11 +606,11 @@ async function tick() {
   try {
     const j = await api('/api/state');
     ST = j.state; JB = j.jbod;
-    if (!S || dragging === null) S = j.settings;
+    S = j.settings;
     const h = await api('/api/history?since=' + lastHistTs);
     if (h.history.length) { hist.push(...h.history); lastHistTs = hist[hist.length - 1][0]; }
     const cut = Date.now() / 1000 - 900; while (hist.length && hist[0][0] < cut) hist.shift();
-    fillSettings(); renderPresets(); renderStatus(); renderJbod(); renderCharts(); if (dragging === null) renderCurve();
+    fillSettings(); renderPresets(); renderStatus(); renderJbod(); renderCharts();
   } catch (e) {
     $('phaseText').textContent = 'Dashboard lost connection'; $('phaseDot').className = 'dot crit';
   }

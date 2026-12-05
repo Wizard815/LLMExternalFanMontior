@@ -46,6 +46,9 @@ services:
       # the page asks for it once. Empty: anyone on your network can change the fans.
       - FAN_BRIDGE_TOKEN=
       - POWER_GUARD_C=95
+      # Optional: one of Argos's API keys, if it has any, so fan-bridge can see
+      # models load and requests run (set the Argos address in the dashboard).
+      - ARGOS_API_KEY=
       - UNRAID_DISKS_INI=/unraid/disks.ini
 
     volumes:

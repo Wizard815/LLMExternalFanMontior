@@ -19,30 +19,42 @@ driven from the drive temperatures, in a 3D-printed hinged hanger. See
 - **1 s polling straight from sysfs** (`/sys/class/drm/card*/device/hwmon`):
   edge, junction and HBM temperature, power and busy %. `rocm-smi` is the
   fallback.
-- **One curve, one floor.** The control temperature is the hottest of
-  junction and HBM + `mem_offset_c` across all GPUs. The curve maps it to a
-  fan minimum.
-- **Fast takeover:** GPU sensors are read every `poll_sec` (0.5 s; sysfs
-  reads take ~1 ms). iLO writes run on their own thread, so a slow iLO
-  (0.3-2 s per PATCH) never delays the next read, and only the newest value
-  is sent. Load (`load_power_w` / `load_busy_pct`) jumps the minimum to
-  `load_floor_pct` before the heat arrives, and while the temperature climbs
-  the curve is read `predict_sec` ahead along the trend. The dashboard shows
-  detection-to-applied time for the last raise.
-- **Clean handoff:** fan-bridge learns what iLO runs the fans at on its own
-  (or use `ilo_baseline_pct`). It only takes control when it needs more than
-  that. Coming down, it holds for `hold_sec` (the timer waits while temps are
-  still rising), steps `step_down_pct` every `step_down_sec`, and hands back
-  to iLO as soon as the next step would be at or below iLO's own speed.
-- **Presets:** Quiet, Balanced, Performance, Max cooling, plus your own named
-  presets (curve, load minimum, look-ahead and step-down timing). One click
-  to switch; editing any of those values shows "Custom".
-- **iLO readback:** actual per-fan speeds, the current minimum and ambient
-  temperature are read from iLO every `ilo_poll_sec` (and right after each
-  change), so you can see whether the minimum is actually doing anything.
+- **Targets, not a curve.** fan-bridge holds the hottest junction and the
+  hottest HBM at or under their targets (85 °C each by default) with the
+  least fan it can. MI50 junction throttles around 100-105 °C and HBM2 is
+  rated to about 95 °C, so 85 °C still leaves 10+ °C. Under target, iLO runs
+  the fans alone. A card's own limit (`temp*_crit`) always caps a target
+  5 °C under it.
+- **Smooth takeover:** over target (or heading there fast, `predict_sec`),
+  the minimum goes up `raise_pct_per_c` per degree over, at most every
+  `raise_every_sec`. The first raise starts from what the fans are actually
+  running, so it never lands under iLO's own speed and does nothing. If the
+  temperature is already falling after a raise, it waits instead of adding
+  more. `emergency_over_c` over a target: 100 % at once.
+- **Settles instead of hunting:** within `deadband_c` under target the speed
+  stays put, so a long load ends up on one speed. Under bursty work (a chat,
+  an agent loop) a speed that proved too low is remembered for
+  `remember_sec` after the work stops, so it doesn't saw between two speeds.
+- **Clean handoff:** once there's room it holds `hold_sec` (counted from the
+  last time it was over target), then steps down. Steps are 3x slower while
+  the GPUs are busy and come every `idle_step_down_sec` once nothing is
+  loaded, or there's no work and it's 2 x `deadband_c` under target. As soon
+  as the next step would be at or below what iLO runs on its own, control
+  goes back to iLO.
+- **Sees models load (optional):** with `argos_url` set, fan-bridge reads
+  Argos's `/running` and `/api/inflight` (llama-swap's `/running` works too).
+  A request in flight or a model loading counts as busy; nothing loaded
+  counts as idle. See [Argos](#argos-optional).
+- **Fast reads:** GPU sensors every `poll_sec` (0.5 s; sysfs reads take
+  ~1 ms). iLO writes run on their own thread, so a slow iLO (0.3-2 s per
+  PATCH) never delays the next read, and only the newest value is sent.
+- **Presets:** Quiet (90/88 °C), Balanced (85/85), Performance (78/80, 30 %
+  while busy), Max cooling (70/72, 60 % while busy), plus your own. One click
+  to switch; editing a preset's values shows "Custom".
 - **Live dashboard** at `:5000`: status, per-fan bars, 15-minute temperature
-  and fan history, per-GPU sensors, a draggable curve that shows where you
-  are on it right now, and settings that save as you edit them. Works on a
+  and fan history with the target, per-GPU sensors against their targets
+  and limits, what Argos has loaded, and settings that save as you edit
+  them. Works on a
   phone, follows the OS light/dark setting.
 - **Perf on demand (optional):** `power_dpm_force_performance_level` = `high`
   while the GPUs are in use, `auto` after `perf_idle_sec` idle. Needs the
@@ -99,33 +111,70 @@ re-reads it every cycle. Main keys:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `thresholds` | 6-point curve | `[temp_c, fan_pct]` points on control temp |
+| `target_c` / `hbm_target_c` | 85 / 85 | hottest junction / HBM is held at or under this (°C) |
+| `deadband_c` | 5 | this far under target before stepping down |
+| `emergency_over_c` | 8 | this far over a target: 100 % |
+| `raise_pct_per_c` / `raise_every_sec` | 2.5 / 5 | how fast it goes up |
 | `predict_sec` | 3 | look ahead along a rising temperature (0 = off) |
+| `hold_sec` | 45 | after the last time over target, before stepping down |
+| `step_down_sec` / `step_down_pct` | 20 / 5 | how fast it comes down (3x slower while busy) |
+| `idle_step_down_sec` | 5 | step interval with nothing loaded, or no work and well under target |
+| `remember_sec` | 60 | how long a speed that proved too low is kept after work stops |
+| `load_power_w` / `load_busy_pct` | 100 / 50 | what counts as busy, per GPU |
+| `busy_floor_pct` | 0 | minimum while busy, to spin up before the heat (0 = off) |
+| `argos_url` / `argos_models` / `argos_poll_sec` | "" / "" / 2 | see [Argos](#argos-optional) |
 | `ilo_baseline_pct` | 0 | what iLO runs on its own (0 = learn it) |
-| `load_power_w` / `load_busy_pct` | 100 / 50 | what counts as "under load" |
-| `load_floor_pct` | 40 | minimum while under load (0 = off) |
-| `hold_sec` | 60 | hold before stepping down |
-| `step_down_sec` / `step_down_pct` | 15 / 5 | how fast it steps down |
 | `min_fan_pct` | 0 | idle minimum (0 = iLO fully in control) |
 | `quantize_pct` | 5 | round targets up to this step |
 | `poll_sec` / `ilo_poll_sec` | 0.5 / 5 | GPU and iLO read intervals |
-| `mem_offset_c` | 11 | HBM counts as this much hotter (null = ignore HBM) |
 | `failsafe_fan_pct` / `failsafe_after_polls` | 60 / 5 | minimum when sensors vanish |
 | `perf_control` | false | perf on demand on/off |
 | `perf_idle_sec` | 600 | idle time before `auto` |
 | `perf_busy_pct` / `perf_power_w` | 20 / 80 | what counts as "in use" |
 
-Settings from the old trigger/cooldown/release version are dropped on first
-load; a customised 7-point curve is replaced by the default 6-point one.
+Settings from older versions are dropped on first load: the curve
+(`thresholds`), `load_floor_pct` and `mem_offset_c` (December 2026 overhaul),
+and presets saved with a curve. Set your targets again and re-save presets.
 
 API: `GET /api/state`, `GET /api/history?since=<ts>`,
 `POST /api/settings` (any subset of the keys above, JSON),
 `POST /api/presets/{apply,save,delete}` (`{"name": ...}`), `GET /api/fans`,
 `GET /metrics` (Prometheus, see [Metrics](#metrics-prometheus)).
 
-Environment (compose): `ILO_HOST`, `ILO_VERIFY_SSL`, `ILO_SECRETS_PATH`,
+Environment (compose): `ARGOS_API_KEY` (only if Argos has API keys), `ILO_HOST`, `ILO_VERIFY_SSL`, `ILO_SECRETS_PATH`,
 `SETTINGS_PATH`, `FAN_BRIDGE_MCLK` (MHz, or `off`), `FAN_BRIDGE_MCLK_PCI`
 (comma-separated PCI addresses), `FAN_BRIDGE_MCLK_WAIT_SEC` (default 1800).
+
+## Argos (optional)
+
+GPU power and busy % only move once work has started. Argos knows earlier
+and more clearly. Set *Behaviour → Argos → Address* (`argos_url`), for
+example `http://argos:8080` when both containers share a Docker network, or
+`http://<unraid-ip>:8081` from outside it. If Argos has API keys, put one in
+`ARGOS_API_KEY` in `docker-compose.yml`.
+
+Every `argos_poll_sec` fan-bridge reads `GET /running` and `GET /api/inflight`:
+
+- **A request in flight, or a model loading:** busy. The fans don't step
+  down mid-answer, and `busy_floor_pct` (if set) spins them up before the
+  heat arrives.
+- **Loaded, nothing in flight:** normal step-down.
+- **Nothing loaded:** idle. Hold is skipped and the fans come down every
+  `idle_step_down_sec`.
+
+What goes wrong:
+
+- **Models on other cards count too** unless you list the ones that run on
+  these MI50s in *Models on these GPUs* (`argos_models`, comma list of name
+  fragments). A model on the P4 or a GPU node would otherwise keep the fans
+  "busy".
+- **Argos unreachable or 401:** the dashboard says so, and the loop falls back
+  to the GPUs' own power and busy % as if Argos were off. Facts older than
+  15 s are ignored.
+- **llama-swap** has `/running` but no `/api/inflight`, so only loading and
+  unloading count there.
+- **LiteLLM** can't help: it routes requests but doesn't load models or know
+  which GPU they run on. Point fan-bridge at Argos behind it.
 
 ## Power cap API
 
@@ -177,14 +226,17 @@ scrape_configs:
 | `fanbridge_gpu_edge_celsius`, `_junction_celsius`, `_hbm_celsius` | `card`, `pci` | GPU sensors |
 | `fanbridge_gpu_power_watts`, `fanbridge_gpu_busy_percent` | `card`, `pci` | load |
 | `fanbridge_gpu_loaded` | `card`, `pci` | 1 while the GPU counts as under load |
-| `fanbridge_control_celsius`, `fanbridge_predicted_celsius` | | what the curve runs on |
+| `fanbridge_control_celsius`, `fanbridge_control_target_celsius` | | GPU sensor closest to its target, and that target |
+| `fanbridge_over_target_celsius`, `fanbridge_predicted_celsius` | | how far over (negative = room left), and looked ahead |
 | `fanbridge_target_fan_percent` | | fan minimum fan-bridge asks for |
+| `fanbridge_busy` | | 1 while the GPUs (or Argos) say work is on |
+| `fanbridge_argos_up`, `_models_loaded`, `_inflight` | | Argos link and what it reports (only while `argos_url` is set) |
 | `fanbridge_applied_fan_percent` | | fan minimum iLO has accepted |
 | `fanbridge_ilo_floor_percent` | | fan minimum as read back from iLO |
 | `fanbridge_baseline_fan_percent` | | what iLO runs on its own |
 | `fanbridge_ilo_fan_percent` | `fan` | actual speed of each chassis fan |
 | `fanbridge_ilo_ambient_celsius` | | iLO ambient sensor |
-| `fanbridge_phase` | `phase` | 1 for the current phase (`ilo`, `boost`, `hold`, `ramp`, `failsafe`, ...) |
+| `fanbridge_phase` | `phase` | 1 for the current phase (`ilo`, `raise`, `steady`, `hold`, `ramp`, `emergency`, `failsafe`, ...) |
 | `fanbridge_takeover` | | 1 while fan-bridge holds the fans above iLO's own speed |
 | `fanbridge_ilo_write_seconds`, `fanbridge_detect_to_applied_seconds` | | timing of the last raise |
 | `fanbridge_jbod_fan_rpm`, `fanbridge_jbod_fan_stalled` | `fan` | JBOD fans (only while JBOD control is on) |
@@ -215,7 +267,7 @@ to anyone who can reach port 5000. Set `FAN_BRIDGE_TOKEN` in
   keeps it in that browser.
 - `X-Power-Token` (`FAN_BRIDGE_POWER_TOKEN`) still works for `POST /api/power`
   only, so Argos needs no change. Set both, or Argos gets a 401 on power.
-- **Without it**, anyone on your network can flatten the fan curves, and can
+- **Without it**, anyone on your network can raise the GPU targets, and can
   set `jbod_host` to their own machine, which is then sent `JBOD_TOKEN`.
 
 ## JBOD fans (ESP32)

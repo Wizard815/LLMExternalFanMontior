@@ -23,7 +23,7 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 # FAN_BRIDGE_TOKEN, when set, must come in the X-Fan-Token header of every
 # request that changes something (settings, presets, the self-test, power).
 # Reads stay open: the dashboard and Argos poll them. Without it anyone who can
-# reach port 5000 can change the fan curves, and can point jbod_host at their
+# reach port 5000 can change the fan targets, and can point jbod_host at their
 # own machine to be sent JBOD_TOKEN.
 TOKEN = os.environ.get("FAN_BRIDGE_TOKEN", "").strip()
 
@@ -97,7 +97,7 @@ def api_settings():
 @app.route("/api/presets/<action>", methods=["POST"])
 def api_presets(action):
     """apply / save / delete, body {"name": "..."}. save stores the current
-    curve + load minimum + timing under that name."""
+    targets + busy minimum + timing under that name."""
     body = request.get_json(silent=True) or {}
     fn = {"apply": config.apply_preset, "save": config.save_preset, "delete": config.delete_preset}.get(action)
     if fn is None:

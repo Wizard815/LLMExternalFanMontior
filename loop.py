@@ -2,23 +2,38 @@
 Background control loop (daemon thread started by app.py), an iLO writer
 thread, and a slower thread that reads actual fan speeds back from iLO.
 
-Control model -- one curve, one floor:
+Control model -- hold the GPUs at a target temperature with the least fan:
 
-  control temp = hottest of (junction, HBM + mem_offset_c) across GPUs
-  predicted    = control temp + rise rate * predict_sec   (only when rising)
-  target       = max(curve(predicted), load_floor if any GPU is loaded)
-                 rounded UP to quantize_pct
+  over      = the GPU sensor closest to (or past) its target:
+              max over GPUs of (junction - target_c, HBM - hbm_target_c),
+              each target capped at the card's own crit - CRIT_MARGIN_C
+  predicted = over + rise rate * predict_sec      (only while rising)
 
-  baseline     = what iLO runs the fans at on its own (learned from the
-                 readback while iLO is in charge, or set by hand). A floor at
-                 or below it changes nothing, so:
+  baseline  = what iLO runs the fans at on its own (learned from the
+              readback while iLO is in charge, or set by hand). A minimum at
+              or below it changes nothing.
 
-  TAKEOVER  target above baseline and above the floor -> raise at once
-  HOLD      target dropped -> keep the floor for hold_sec; the timer does
-            not run while the temperature is still rising
-  RAMP      step down step_down_pct every step_down_sec
-  HANDOFF   the next step would land at/below the baseline -> jump straight
-            to min_fan_pct, iLO is in charge again
+  ILO        under target and not in control: iLO runs the fans alone
+  RAISE      predicted over target: add raise_pct_per_c per degree over
+             (min quantize_pct, max 25 %) every raise_every_sec. The first
+             raise starts from what the fans are actually doing, so a
+             takeover never lands below iLO's own speed and does nothing.
+  EMERGENCY  over by emergency_over_c or more: 100 % at once
+  STEADY     within deadband_c under target, or still heating: keep the
+             minimum. A long load settles here: the lowest speed that
+             holds the target, no hunting.
+  HOLD       more than deadband_c under target: wait until hold_sec after
+             the last time it was over target
+  RAMP       step down step_down_pct every step_down_sec (3x slower while
+             busy; every idle_step_down_sec when nothing is loaded, or with
+             no work and 2 x deadband_c under target). Under bursty work a
+             speed that proved too low is remembered for remember_sec, so a
+             chat settles on one speed instead of sawing. Once the next step
+             would be at or below the baseline, hand straight back to iLO.
+
+Busy/idle come from the GPUs' own power and busy %, and, when argos_url is
+set, from Argos (models.py): a request in flight or a model loading is busy;
+nothing loaded is idle. busy_floor_pct (0 = off) is a minimum while busy.
 
 Latency: sensors are read from sysfs (~1 ms) every poll_sec. iLO PATCHes
 (0.3-2 s) run on their own thread, so a slow iLO never delays the next
@@ -34,6 +49,7 @@ import config
 import ilo_fan
 import jbod
 import mclk
+import models
 import perf
 
 _lock = threading.Lock()
@@ -41,26 +57,34 @@ _MAX_LOG_LINES = 200
 HISTORY_LEN = 900          # one point per second -> 15 min
 PUSH_RETRY_SEC = 5         # back off after a failed PATCH
 TREND_WINDOW_SEC = 4       # rise rate is a least-squares slope over this window
-RISING_C_PER_S = 0.15      # above this the hold timer is paused
+RISING_C_PER_S = 0.15      # above this the fans never step down
+FALLING_C_PER_S = 0.1      # falling this fast after a raise: give it time before adding more
+BUSY_SLOWDOWN = 3          # step-down interval multiplier while busy
+MAX_RAISE_PCT = 25         # biggest single raise (emergency aside)
 BASELINE_SETTLE_SEC = 20   # wait this long after a handoff before learning the baseline
 
 state = {
     "last_poll_ts": None,      # healthcheck reads this
     "gpus": [],
-    "control_c": None,
+    "control_c": None,         # temperature of the sensor closest to its target
     "control_card": None,
-    "control_source": None,    # "junction" or "HBM 70 + 11"
+    "control_source": None,    # "junction" | "HBM" | "edge(fallback)"
+    "control_target_c": None,  # that sensor's target (after the crit cap)
+    "over_c": None,            # control_c - control_target_c (negative = room left)
     "rate_c_per_s": 0.0,
     "predicted_c": None,
-    "target_pct": None,
+    "target_pct": None,        # the minimum this cycle asks for
     "floor_pct": None,         # what iLO has accepted (None = unknown)
     "pending_pct": None,       # requested, PATCH in flight
     "baseline_pct": None,      # what iLO runs on its own
     "baseline_source": None,   # "learned" | "set"
-    "phase": "starting",       # starting|ilo|boost|hold|ramp|failsafe|paused
+    "phase": "starting",       # starting|ilo|raise|steady|hold|ramp|emergency|failsafe|paused
     "countdown_sec": 0,        # hold: until first step down; ramp: until next step
     "reason": "",
     "loaded_cards": [],
+    "busy": False,             # GPUs (or Argos) say work is on
+    "idle": False,             # Argos says nothing is loaded and nothing in flight
+    "busy_why": "",
     "dry_run": False,          # no iLO creds: decisions are shown but not sent
     "latency": None,           # {"detect_to_applied_ms", "patch_ms", "pct", "ts"} of the last raise
     "perf_mode": None,
@@ -69,7 +93,7 @@ state = {
     "last_error": None,
     "recent_log": [],
 }
-history = collections.deque(maxlen=HISTORY_LEN)   # [ts, control_c, floor_pct, ilo_fan_avg]
+history = collections.deque(maxlen=HISTORY_LEN)   # [ts, control_c, floor_pct, ilo_fan_avg, control_target_c]
 _ilo_wake = threading.Event()
 
 
@@ -92,6 +116,7 @@ def get_state_snapshot() -> dict:
         snap["recent_log"] = list(state["recent_log"])
         snap["ilo"] = dict(state["ilo"])
     snap["mclk"] = mclk.snapshot()
+    snap["argos"] = models.snapshot()
     return snap
 
 
@@ -104,18 +129,23 @@ def get_history(since: float = 0) -> list:
 # Pure decision logic (no I/O, unit-tested in tests/test_controller.py)
 # ---------------------------------------------------------------------------
 
-def control_temp(gpus: list, mem_offset):
-    """(temp, card, source) the curve runs on: the hottest of junction (or
-    edge) and HBM + mem_offset across all GPUs. (None, None, None) if nothing
-    is readable."""
-    best = (None, None, None)
+def _cap(target: float, crit) -> float:
+    return min(target, crit - config.CRIT_MARGIN_C) if crit else target
+
+
+def hottest(gpus: list, s: dict) -> dict:
+    """The sensor closest to (or furthest past) its target, across all GPUs:
+    {"over", "temp", "target", "card", "source"}; {} if nothing is readable."""
+    best = {}
     for g in gpus:
-        cands = [(g.get("fan_curve_c"), g.get("fan_curve_kind") or "junction")]
-        if g.get("memory_c") is not None and mem_offset is not None:
-            cands.append((g["memory_c"] + mem_offset, f"HBM {g['memory_c']:.0f} + {mem_offset:g}"))
-        for v, src in cands:
-            if v is not None and (best[0] is None or v > best[0]):
-                best = (v, g.get("card"), src)
+        cands = []
+        if g.get("fan_curve_c") is not None:
+            cands.append((g["fan_curve_c"], _cap(s["target_c"], g.get("junction_crit_c")), g.get("fan_curve_kind") or "junction"))
+        if g.get("memory_c") is not None:
+            cands.append((g["memory_c"], _cap(s["hbm_target_c"], g.get("memory_crit_c")), "HBM"))
+        for temp, target, src in cands:
+            if not best or temp - target > best["over"]:
+                best = {"over": temp - target, "temp": temp, "target": target, "card": g.get("card"), "source": src}
     return best
 
 
@@ -125,21 +155,25 @@ def loaded_cards(gpus: list, s: dict) -> list:
             or (g.get("busy_pct") is not None and g["busy_pct"] >= s["load_busy_pct"])]
 
 
-def compute_target(temp_c, loaded: list, s: dict, rate: float = 0.0):
-    """(target %, reason). temp_c is the (predicted) control temperature."""
-    curve = ilo_fan.curve_pct_for_temp(temp_c, s["thresholds"]) if temp_c is not None else 0
-    load = s["load_floor_pct"] if loaded else 0
-    raw = max(curve, load)
-    q = max(1, s["quantize_pct"])
-    target = min(100, -(-raw // q) * q) if raw > 0 else 0   # round up
-    target = max(target, s["min_fan_pct"])
-    if raw == 0:
-        reason = "below curve"
-    elif load >= curve:
-        reason = f"load on {', '.join(loaded)}"
-    else:
-        reason = f"curve at {temp_c:.0f}\u00b0C" + (f", rising {rate:.1f}\u00b0C/s" if rate >= RISING_C_PER_S else "")
-    return target, reason
+def activity(loaded: list, argos: dict) -> tuple:
+    """(busy, idle, why). Argos facts are {} when it is off, stale or unreachable."""
+    why = []
+    if loaded:
+        why.append("load on " + ", ".join(loaded))
+    if argos.get("inflight"):
+        why.append(f"{argos['inflight']} request{'s' if argos['inflight'] != 1 else ''} in flight")
+    if argos.get("loading"):
+        why.append("loading " + ", ".join(argos["loading"]))
+    busy = bool(why)
+    idle = bool(argos) and argos.get("idle") and not loaded
+    if idle:
+        why.append("no model loaded")
+    return busy, bool(idle), "; ".join(why)
+
+
+def _q_up(pct: float, q: int) -> int:
+    q = max(1, q)
+    return int(min(100, -(-round(pct) // q) * q)) if pct > 0 else 0
 
 
 class Trend:
@@ -162,11 +196,11 @@ class Trend:
         return sum((p[0] - mt) * (p[1] - mv) for p in self.pts) / den if den else 0.0
 
 
-def predict(temp: float, rate: float, s: dict) -> float:
-    """Look ahead along a rising trend (never below the measured temp, capped at +15 C)."""
+def predict(over: float, rate: float, s: dict) -> float:
+    """Look ahead along a rising trend (never below now, at most +15 C)."""
     if rate <= 0 or not s["predict_sec"]:
-        return temp
-    return temp + min(15.0, rate * s["predict_sec"])
+        return over
+    return over + min(15.0, rate * s["predict_sec"])
 
 
 class FloorController:
@@ -175,54 +209,101 @@ class FloorController:
 
     def __init__(self):
         self.floor = None
-        self.needed_ts = None      # last time the floor was still needed (hold timer start)
+        self.hot_ts = None         # last time it was over target (the hold timer runs from here)
+        self.last_raise_ts = None
         self.last_step_ts = None
         self.rise_ts = None        # when the current raise was first detected (for latency)
+        self.need_pct = None       # a speed that proved too low under this load, + one step
+        self.busy_ts = None        # last time the GPUs were busy
 
     def commit(self, pct: int) -> None:
         self.floor = pct
-        if self.rise_ts is not None and pct is not None:
-            self.rise_ts = None
+        self.rise_ts = None
 
     def adopt(self, pct: int, now: float) -> None:
         """Take over a floor found on iLO at start-up: hold it, then ramp."""
         self.floor = pct
-        self.needed_ts = now
+        self.hot_ts = now
         self.last_step_ts = None
 
-    def decide(self, target: int, now: float, s: dict, rising: bool = False, baseline=None):
-        """Returns (desired floor, phase, countdown_sec)."""
-        lo = s["min_fan_pct"]
-        noop = max(lo, baseline or 0)        # a floor at or below this changes nothing
+    def _in_control(self, noop: int) -> bool:
+        return self.floor is not None and self.floor > noop
 
-        # Nothing to add on top of what iLO already does.
-        if target <= noop and (self.floor is None or self.floor <= noop):
-            self.needed_ts = self.last_step_ts = self.rise_ts = None
-            return lo, "ilo", 0
+    def decide(self, over: float, now: float, s: dict, *, predicted=None, rate=0.0,
+               busy=False, idle=False, baseline=None, fans_now=None):
+        """over: control temp minus its target (C), rate: how fast it moves
+        (C/s). fans_now: what the chassis fans are actually running at (iLO
+        readback), if known. Returns (desired floor, phase, countdown_sec, target_pct)."""
+        lo, q = s["min_fan_pct"], s["quantize_pct"]
+        noop = max(lo, baseline or 0)                  # a floor at or below this changes nothing
+        pred = over if predicted is None else max(over, predicted)
+        cur = self.floor if self._in_control(noop) else None
+        busy_min = s["busy_floor_pct"] if busy else 0
+        rising = rate >= RISING_C_PER_S
+        if busy:
+            self.busy_ts = now
+        # Remember what this load needs, so bursty work (a chat, an agent
+        # loop) settles on one speed instead of sawing between two. Forgotten
+        # remember_sec after the work stops, or at once when nothing is loaded.
+        if idle or (self.busy_ts is None or now - self.busy_ts > s["remember_sec"]):
+            self.need_pct = None
 
-        # Takeover / boost: straight up.
-        if self.floor is None or target >= self.floor:
-            if self.floor is None or target > self.floor:
-                self.rise_ts = self.rise_ts or now
-            self.needed_ts = now
-            self.last_step_ts = None
-            return target, "boost", 0
+        if over >= s["emergency_over_c"]:
+            self.hot_ts, self.last_raise_ts, self.last_step_ts = now, now, None
+            self.rise_ts = self.rise_ts or now
+            return 100, "emergency", 0, 100
 
-        # target < floor: hold first. Never start coming down while still heating up.
-        if rising or self.needed_ts is None:
-            self.needed_ts = now
-        held = now - self.needed_ts
-        if held < s["hold_sec"]:
-            return self.floor, "hold", round(s["hold_sec"] - held)
+        if pred > 0:
+            self.hot_ts, self.last_step_ts = now, None
+            if cur is not None and self.last_raise_ts is not None and now - self.last_raise_ts < s["raise_every_sec"]:
+                return cur, "raise", round(s["raise_every_sec"] - (now - self.last_raise_ts)), cur
+            if cur is not None and rate <= -FALLING_C_PER_S:
+                return cur, "steady", 0, cur          # the last raise is already working: wait
+            start = cur if cur is not None else max(noop, fans_now or 0)
+            if cur is not None and (busy or self.busy_ts is not None):
+                self.need_pct = max(self.need_pct or 0, _q_up(cur + q, q))
+            step = min(MAX_RAISE_PCT, max(q, pred * s["raise_pct_per_c"]))
+            want = max(_q_up(start + step, q), _q_up(busy_min, q))
+            self.last_raise_ts = now
+            self.rise_ts = self.rise_ts or now
+            return want, "raise", 0, want
 
-        # Ramp down; hand straight back to iLO once the next step stops mattering.
-        if self.last_step_ts is None or now - self.last_step_ts >= s["step_down_sec"]:
+        if busy_min > noop and (cur is None or cur < _q_up(busy_min, q)):
+            want = _q_up(busy_min, q)
+            self.hot_ts, self.last_step_ts = now, None
+            self.rise_ts = self.rise_ts or now
+            return want, "raise", 0, want
+
+        if cur is None:
+            self.hot_ts = self.last_step_ts = self.last_raise_ts = self.rise_ts = self.need_pct = None
+            return lo, "ilo", 0, lo
+
+        # In control and at or under target. Within the deadband, or while
+        # heating up, keep the speed: that is where a long load settles.
+        if over > -s["deadband_c"] or rising:
+            return cur, "steady", 0, cur
+
+        # Room to come down: hold_sec after the last time it was over target
+        # (bursty loads keep resetting it only if they actually go over).
+        if self.hot_ts is None:
+            self.hot_ts = now
+        hold = 0 if idle else s["hold_sec"]
+        held = now - self.hot_ts
+        if held < hold:
+            return cur, "hold", round(hold - held), cur
+
+        # Nothing loaded, or no work and well under target: come down quickly.
+        cool = idle or (not busy and over <= -2 * s["deadband_c"])
+        every = s["idle_step_down_sec"] if cool else s["step_down_sec"] * (BUSY_SLOWDOWN if busy else 1)
+        if self.last_step_ts is None or now - self.last_step_ts >= every:
             self.last_step_ts = now
-            nxt = max(target, self.floor - s["step_down_pct"])
+            nxt = max(cur - s["step_down_pct"], _q_up(busy_min, q), self.need_pct or 0)
+            if nxt >= cur:
+                return cur, "steady", 0, cur          # pinned at the busy minimum or the learned need
             if nxt <= noop:
-                return lo, "ramp", 0
-            return nxt, "ramp", round(s["step_down_sec"]) if nxt > target else 0
-        return self.floor, "ramp", round(s["step_down_sec"] - (now - self.last_step_ts))
+                return lo, "ramp", 0, lo              # iLO takes it from here
+            return nxt, "ramp", round(every), nxt
+        return cur, "ramp", round(every - (now - self.last_step_ts)), cur
 
 
 class IloWriter:
@@ -312,7 +393,9 @@ def run_forever(ilo) -> None:
             ctl.commit(r["pct"])
             last_change_ts = r["t1"]
             patch_ms = round((r["t1"] - r["t0"]) * 1000)
-            if old is None or r["pct"] > old:
+            if old is None and r["pct"] <= s["min_fan_pct"]:
+                _log(f"iLO in control (fan minimum {r['pct']}%).")
+            elif old is None or r["pct"] > old:
                 lat = {"pct": r["pct"], "patch_ms": patch_ms, "ts": r["t1"],
                        "detect_to_applied_ms": round((r["t1"] - r["detect_ts"]) * 1000) if r["detect_ts"] else None}
                 _set(latency=lat)
@@ -334,8 +417,27 @@ def run_forever(ilo) -> None:
             continue
 
         gpus = ilo_fan.get_gpu_sensors()
-        temp, card, source = control_temp(gpus, s["mem_offset_c"])
-        rate, predicted = 0.0, None
+        hot = hottest(gpus, s)
+        temp = hot.get("temp")
+        rate, predicted_over = 0.0, None
+        loaded = loaded_cards(gpus, s)
+        argos = models.fresh()
+        busy, idle, busy_why = activity(loaded, argos)
+
+        # Baseline: what iLO does on its own. Learned while it is in charge and settled.
+        with _lock:
+            ilo_st = dict(state["ilo"])
+        fan_pcts = [f["pct"] for f in ilo_st.get("fans", []) if f.get("pct") is not None]
+        fans_avg = round(sum(fan_pcts) / len(fan_pcts)) if fan_pcts else None
+        # Any reading clearly above our minimum is iLO's own choice, so it counts too.
+        if (pending is None and fan_pcts and ilo_st.get("ts")
+                and ilo_st["ts"] - last_change_ts > BASELINE_SETTLE_SEC
+                and ((ctl.floor or 0) <= s["min_fan_pct"] or min(fan_pcts) > (ctl.floor or 0) + 2)):
+            learned_baseline = min(fan_pcts)
+        if s["ilo_baseline_pct"]:
+            baseline, b_src = s["ilo_baseline_pct"], "set"
+        else:
+            baseline, b_src = learned_baseline, ("learned" if learned_baseline is not None else None)
 
         if temp is None:
             no_temps += 1
@@ -346,7 +448,11 @@ def run_forever(ilo) -> None:
                 _set(gpus=gpus, last_poll_ts=now, last_error=err)
                 time.sleep(s["poll_sec"])
                 continue
-            target, reason, loaded = s["failsafe_fan_pct"], "sensors lost", []
+            # Failsafe: at least failsafe_fan_pct. When the sensors come back the
+            # controller holds this and steps down as usual.
+            desired = max(s["failsafe_fan_pct"], ctl.floor or 0)
+            ctl.hot_ts, ctl.last_step_ts = now, None
+            phase, countdown, target, reason = "failsafe", 0, desired, "sensors lost"
         else:
             if no_temps >= s["failsafe_after_polls"]:
                 _log("GPU sensors back.")
@@ -361,36 +467,24 @@ def run_forever(ilo) -> None:
                     pass
                 perf_state = {"perf_mode": "error (high)", "perf_idle_remaining_sec": 0}
             _set(**perf_state)
-            rate = trend.add(now, temp)
-            predicted = predict(temp, rate, s)
-            loaded = loaded_cards(gpus, s) if s["load_floor_pct"] > 0 else []
-            target, reason = compute_target(predicted, loaded, s, rate)
-
-        # Baseline: what iLO does on its own. Learned while it is in charge and settled.
-        with _lock:
-            ilo_st = dict(state["ilo"])
-        fan_pcts = [f["pct"] for f in ilo_st.get("fans", []) if f.get("pct") is not None]
-        # Any reading clearly above our minimum is iLO's own choice, so it counts too.
-        if (pending is None and fan_pcts and ilo_st.get("ts")
-                and ilo_st["ts"] - last_change_ts > BASELINE_SETTLE_SEC
-                and ((ctl.floor or 0) <= s["min_fan_pct"] or min(fan_pcts) > (ctl.floor or 0) + 2)):
-            learned_baseline = min(fan_pcts)
-        if s["ilo_baseline_pct"]:
-            baseline, b_src = s["ilo_baseline_pct"], "set"
-        else:
-            baseline, b_src = learned_baseline, ("learned" if learned_baseline is not None else None)
-
-        desired, phase, countdown = ctl.decide(target, now, s, rising=rate >= RISING_C_PER_S, baseline=baseline)
-        if no_temps >= s["failsafe_after_polls"]:
-            phase = "failsafe"
+            rate = trend.add(now, hot["over"])
+            predicted_over = predict(hot["over"], rate, s)
+            desired, phase, countdown, target = ctl.decide(
+                hot["over"], now, s, predicted=predicted_over, rate=rate,
+                busy=busy, idle=idle, baseline=baseline, fans_now=fans_avg)
+            reason = _reason(hot, predicted_over, rate, phase, busy_why)
 
         if desired != ctl.floor and desired != pending:
             pending = desired
             writer.request(desired, ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None)
 
-        if phase != last_phase and phase == "hold" and last_phase not in (None, "starting"):
-            _log(f"Need dropped to {target}%: holding {ctl.floor}% for {s['hold_sec']:.0f}s"
-                 " (paused while temps are still rising), then stepping down.")
+        if phase != last_phase and last_phase not in (None, "starting"):
+            if phase == "hold":
+                _log(f"Room again ({reason}): holding {ctl.floor}% for {s['hold_sec']:.0f}s, then stepping down.")
+            elif phase == "steady" and last_phase == "raise":
+                _log(f"Holding {ctl.floor}%: {reason}.")
+            elif phase == "emergency":
+                _log(f"Emergency: {reason}. Fans to 100%.")
         last_phase = phase
 
         with _lock:
@@ -398,18 +492,32 @@ def run_forever(ilo) -> None:
                 last_hist_ts = now
                 history.append([round(now, 1),
                                 round(temp, 1) if temp is not None else None,
-                                ctl.floor,
-                                round(sum(fan_pcts) / len(fan_pcts)) if fan_pcts else None])
+                                ctl.floor, fans_avg,
+                                round(hot["target"], 1) if hot else None])
             state.update(
-                gpus=gpus, control_c=temp, control_card=card, control_source=source,
-                rate_c_per_s=round(rate, 2), predicted_c=round(predicted, 1) if predicted is not None else None,
+                gpus=gpus, control_c=temp, control_card=hot.get("card"), control_source=hot.get("source"),
+                control_target_c=round(hot["target"], 1) if hot else None,
+                over_c=round(hot["over"], 1) if hot else None,
+                rate_c_per_s=round(rate, 2),
+                predicted_c=round(hot["target"] + predicted_over, 1) if predicted_over is not None else None,
                 target_pct=target, floor_pct=ctl.floor, pending_pct=pending,
                 baseline_pct=baseline, baseline_source=b_src,
                 phase=phase, countdown_sec=countdown, reason=reason,
-                loaded_cards=loaded, last_poll_ts=now,
+                loaded_cards=loaded, busy=busy, idle=idle, busy_why=busy_why, last_poll_ts=now,
                 last_error=None if temp is not None else state["last_error"],
             )
         time.sleep(s["poll_sec"])
+
+
+def _reason(hot: dict, pred: float, rate: float, phase: str, busy_why: str) -> str:
+    where = f"{hot['card']} {hot['source']} {hot['temp']:.0f}\u00b0C"
+    if hot["over"] > 0:
+        why = f"{where}, {hot['over']:.0f}\u00b0C over its {hot['target']:.0f}\u00b0C target"
+    elif pred is not None and pred > 0:
+        why = f"{where}, rising {rate:.1f}\u00b0C/s toward {hot['target']:.0f}\u00b0C"
+    else:
+        why = f"{where}, {-hot['over']:.0f}\u00b0C under its {hot['target']:.0f}\u00b0C target"
+    return why + (f"; {busy_why}" if busy_why else "")
 
 
 def _ilo_poller(ilo) -> None:
@@ -447,5 +555,6 @@ def start_background_thread() -> threading.Thread:
     if ilo is not None:
         threading.Thread(target=_supervise, args=(_ilo_poller, ilo), daemon=True, name="ilo-poller").start()
     threading.Thread(target=_supervise, args=(jbod.run_forever, _log), daemon=True, name="jbod").start()
+    threading.Thread(target=_supervise, args=(models.run_forever, _log), daemon=True, name="argos").start()
     mclk.start_thread(_log)
     return t

@@ -36,8 +36,8 @@ def test_reads_stay_open_and_the_token_lets_writes_through(monkeypatch):
     c = client(monkeypatch, token="s3cret")
     assert c.get("/api/state").status_code == 200
     assert c.get("/api/power").status_code == 200
-    r = c.post("/api/settings", json={"load_floor_pct": 45}, headers={"X-Fan-Token": "s3cret"})
-    assert r.status_code == 200 and r.get_json()["settings"]["load_floor_pct"] == 45
+    r = c.post("/api/settings", json={"busy_floor_pct": 45}, headers={"X-Fan-Token": "s3cret"})
+    assert r.status_code == 200 and r.get_json()["settings"]["busy_floor_pct"] == 45
 
 
 def test_power_token_still_opens_power_only(monkeypatch):

@@ -1,5 +1,5 @@
 """
-GPU sensor reading (sysfs, rocm-smi fallback), the fan curve, and the iLO
+GPU sensor reading (sysfs, rocm-smi fallback), and the iLO
 Redfish fan-minimum controller.
 """
 
@@ -69,7 +69,7 @@ def get_gpu_sensors_sysfs() -> list:
                     continue
         except OSError:
             continue
-        temps = {}
+        temps, crits = {}, {}
         for inp in glob.glob(os.path.join(hw, "temp*_input")):
             try:
                 with open(inp.replace("_input", "_label")) as f:
@@ -79,6 +79,9 @@ def get_gpu_sensors_sysfs() -> list:
             val = _read_num(inp)
             if val is not None:
                 temps[label] = val / 1000.0
+            crit = _read_num(inp.replace("_input", "_crit"))
+            if crit is not None and 40_000 <= crit <= 150_000:   # some boards report 0 or 0x7fff...
+                crits[label] = crit / 1000.0
         edge_val, junction_val, memory_val = temps.get("edge"), temps.get("junction"), temps.get("mem")
         sensors_present = [v for v in (junction_val, edge_val, memory_val) if v is not None]
         if not sensors_present:
@@ -94,6 +97,9 @@ def get_gpu_sensors_sysfs() -> list:
             "fan_curve_c": junction_val if junction_val is not None else edge_val,
             "fan_curve_kind": "junction" if junction_val is not None else "edge(fallback)",
             "edge_c": edge_val, "junction_c": junction_val, "memory_c": memory_val,
+            # the card's own limits (amdgpu temp*_crit), None if not reported
+            "junction_crit_c": crits.get("junction") if junction_val is not None else crits.get("edge"),
+            "memory_crit_c": crits.get("mem"),
             "power_w": power / 1e6 if power is not None else None,
             "busy_pct": busy,
             "mclk_mhz": (lambda v: v / 1e6 if v is not None else None)(_read_num(os.path.join(hw, "freq2_input"))),
@@ -181,24 +187,6 @@ def get_junction_temps() -> list:
             "edge_c": edge_val, "junction_c": junction_val, "memory_c": memory_val,
         })
     return results
-
-# ---------------------------------------------------------------------------
-# Fan curve
-# ---------------------------------------------------------------------------
-
-def curve_pct_for_temp(temp_c: float, thresholds: list) -> int:
-    """temp -> fan % along the curve (linear between points). 0 below the
-    first point (no opinion, iLO in control); last point's % above the top."""
-    if not thresholds or temp_c < thresholds[0][0]:
-        return 0
-    if temp_c >= thresholds[-1][0]:
-        return int(thresholds[-1][1])
-    for (t0, p0), (t1, p1) in zip(thresholds, thresholds[1:]):
-        if t0 <= temp_c < t1:
-            frac = (temp_c - t0) / (t1 - t0) if t1 > t0 else 0
-            return round(p0 + frac * (p1 - p0))
-    return int(thresholds[-1][1])
-
 
 # ---------------------------------------------------------------------------
 # iLO / Redfish

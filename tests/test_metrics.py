@@ -12,7 +12,8 @@ import app as fan_app  # noqa: E402
 import metrics         # noqa: E402
 
 STATE = {
-    "last_poll_ts": 1700000000.5, "dry_run": False, "phase": "hold", "countdown_sec": 42,
+    "last_poll_ts": 1700000000.5, "dry_run": False, "phase": "hold", "countdown_sec": 42, "busy": True, "over_c": 6.0, "control_target_c": 85.0,
+    "argos": {"enabled": True, "ok": True, "models": [{"model": "qwen", "state": "ready"}], "inflight": 2},
     "gpus": [{"card": "card0", "pci": "0000:03:00.0", "edge_c": 61.0, "junction_c": 78.0, "memory_c": 80.0,
               "power_w": 212.5, "busy_pct": 97, "mclk_mhz": None}],
     "loaded_cards": ["card0"],
@@ -39,6 +40,8 @@ def test_metrics_render_values_and_format():
     assert "fanbridge_target_fan_percent 45" in text
     assert "fanbridge_applied_fan_percent 50" in text
     assert "fanbridge_takeover 1" in text
+    assert "fanbridge_busy 1" in text and "fanbridge_argos_inflight 2" in text and "fanbridge_argos_models_loaded 1" in text
+    assert "fanbridge_over_target_celsius 6" in text
     assert 'fanbridge_phase{phase="hold"} 1' in text and 'fanbridge_phase{phase="ilo"} 0' in text
     assert "fanbridge_ilo_write_seconds 0.64" in text
     assert 'fanbridge_ilo_fan_percent{fan="Fan 1"} 51' in text

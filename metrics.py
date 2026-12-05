@@ -12,9 +12,9 @@ import math
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
-PHASES = ("starting", "ilo", "boost", "hold", "ramp", "failsafe", "paused")
+PHASES = ("starting", "ilo", "raise", "steady", "hold", "ramp", "emergency", "failsafe", "paused")
 # fan-bridge holds a minimum above what iLO does on its own in these phases.
-TAKEOVER_PHASES = ("boost", "hold", "ramp", "failsafe")
+TAKEOVER_PHASES = ("raise", "steady", "hold", "ramp", "emergency", "failsafe")
 JBOD_PHASES = ("off", "ok", "hold", "ramp", "failsafe", "no-link")
 
 
@@ -71,10 +71,20 @@ def render(st: dict, jb: dict) -> str:
         o.add("fanbridge_gpu_loaded", "1 while this GPU counts as under load.", g_,
               (g.get("card") in (st.get("loaded_cards") or [])), lab)
 
-    o.add("fanbridge_control_celsius", "Control temperature the curve runs on.", g_, st.get("control_c"))
+    o.add("fanbridge_control_celsius", "Temperature of the GPU sensor closest to its target.", g_, st.get("control_c"))
+    o.add("fanbridge_control_target_celsius", "That sensor's target.", g_, st.get("control_target_c"))
+    o.add("fanbridge_over_target_celsius", "Control temperature minus its target (negative = room left).", g_,
+          st.get("over_c"))
     o.add("fanbridge_predicted_celsius", "Control temperature looked ahead along the trend.", g_, st.get("predicted_c"))
     o.add("fanbridge_control_rate_celsius_per_second", "Rise rate of the control temperature.", g_, st.get("rate_c_per_s"))
-    o.add("fanbridge_target_fan_percent", "Fan minimum the curve and load ask for.", g_, st.get("target_pct"))
+    o.add("fanbridge_target_fan_percent", "Fan minimum fan-bridge asks for this cycle.", g_, st.get("target_pct"))
+    o.add("fanbridge_busy", "1 while the GPUs (or Argos) say work is on.", g_, bool(st.get("busy")))
+    a = st.get("argos") or {}
+    if a.get("enabled"):
+        o.add("fanbridge_argos_up", "1 while Argos answers.", g_, bool(a.get("ok")))
+        if a.get("ok"):
+            o.add("fanbridge_argos_models_loaded", "Models Argos has loaded on these GPUs.", g_, len(a.get("models") or []))
+            o.add("fanbridge_argos_inflight", "Requests in flight to those models.", g_, a.get("inflight"))
     o.add("fanbridge_pending_fan_percent", "Fan minimum sent to iLO, not yet confirmed.", g_, st.get("pending_pct"))
     o.add("fanbridge_applied_fan_percent", "Fan minimum iLO has accepted from fan-bridge.", g_, st.get("floor_pct"))
     o.add("fanbridge_baseline_fan_percent", "What iLO runs the fans at on its own.", g_, st.get("baseline_pct"))
