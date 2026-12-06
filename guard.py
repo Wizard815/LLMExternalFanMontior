@@ -1,0 +1,122 @@
+"""Thermal guard: an optional last line of defence behind the fan curve.
+
+When any GPU's junction temperature reaches guard_limit_c, the guard restarts
+(or stops) the containers listed in guard_containers, so a runaway inference
+job is cut off even if the fans cannot keep up. It is meant for engines that
+can be started again on demand (e.g. Argos sidecars: a restart kills the
+running model but keeps the container's sshd, so the next request can load it
+again once the card has cooled).
+
+Off by default (guard_enabled). It needs GUARD_DOCKER_URL pointing at a Docker
+socket proxy that allows only POST /containers/<name>/(stop|restart|kill) (see
+docker-compose.yml: fan-bridge-docker-proxy with POST=1, ALLOW_RESTARTS=1 and
+CONTAINERS=0 - the proxy checks POST first, and CONTAINERS=1 would open every
+/containers path, create and exec included). Without it the guard only logs.
+Listing containers is refused by that proxy, so the guard acts on every named
+container; a restart starts a stopped one, so list only always-on containers.
+
+After a trip it waits guard_cooldown_sec before it can trip again, and it does
+not trip again until the card has dropped below the limit (no restart loops).
+"""
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+DOCKER_URL = os.environ.get("GUARD_DOCKER_URL", "").rstrip("/")
+
+
+def clean_names(value) -> list:
+    """List of container names from a list or a comma/space separated string."""
+    if isinstance(value, str):
+        value = re.split(r"[,\s]+", value)
+    out = []
+    for v in value or []:
+        v = str(v).strip()
+        if v and NAME_RE.match(v) and v not in out:
+            out.append(v)
+    return out[:16]
+
+
+def hot_cards(gpus: list, limit: float) -> list:
+    """[(card, junction_c)] for every GPU at or above the limit."""
+    return [(g.get("card") or g.get("name") or "?", g["junction_c"]) for g in gpus
+            if g.get("junction_c") is not None and g["junction_c"] >= limit]
+
+
+def _docker(method: str, path: str, timeout: float = 30):
+    req = urllib.request.Request(DOCKER_URL + path, method=method, data=b"" if method == "POST" else None)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        body = r.read()
+        return json.loads(body) if body else None
+
+
+class Guard:
+    def __init__(self, docker=None):
+        self._docker = docker or _docker
+        self.last_trip_ts = 0.0
+        self.armed = True            # re-armed once every card is back below the limit
+        self.trips = 0
+        self.last_result = None
+
+    def state(self, s: dict) -> dict:
+        return {"guard_enabled": s["guard_enabled"], "guard_trips": self.trips,
+                "guard_armed": self.armed, "guard_last_trip_ts": self.last_trip_ts or None,
+                "guard_last_result": self.last_result,
+                "guard_proxy": bool(DOCKER_URL)}
+
+    def _running(self, names: list) -> list:
+        """Which of names are running right now, when the proxy allows listing
+        (CONTAINERS=1); with the restart-only proxy (403) every name counts."""
+        flt = json.dumps({"name": names, "status": ["running"]})
+        try:
+            rows = self._docker("GET", "/containers/json?filters=" + urllib.request.quote(flt))
+        except urllib.error.HTTPError as e:
+            if e.code == 403:
+                return list(names)
+            raise
+        found = set()
+        for row in rows or []:
+            for n in row.get("Names", []):
+                found.add(n.lstrip("/"))
+        return [n for n in names if n in found]
+
+    def check(self, gpus: list, s: dict, now: float, log) -> None:
+        if not s.get("guard_enabled"):
+            self.armed = True
+            return
+        hot = hot_cards(gpus, s["guard_limit_c"])
+        if not hot:
+            self.armed = True
+            return
+        if not self.armed or now - self.last_trip_ts < s["guard_cooldown_sec"]:
+            return
+        self.armed, self.last_trip_ts = False, now
+        self.trips += 1
+        cards = ", ".join(f"{c} {t:.0f}C" for c, t in hot)
+        names, action = s["guard_containers"], s["guard_action"]
+        if not names:
+            self.last_result = f"{cards}: no guard_containers set, nothing to do"
+            log(f"Thermal guard: {self.last_result}.")
+            return
+        if not DOCKER_URL:
+            self.last_result = f"{cards}: would {action} {', '.join(names)} (GUARD_DOCKER_URL not set)"
+            log(f"Thermal guard: {self.last_result}.")
+            return
+        try:
+            targets = self._running(names)
+            done = []
+            for n in targets:
+                try:
+                    self._docker("POST", f"/containers/{n}/{action}?t=10")
+                    done.append(n)
+                except urllib.error.HTTPError as e:
+                    if e.code != 404:          # 404: no such container, skip it
+                        raise
+            self.last_result = (f"{cards} >= {s['guard_limit_c']:.0f}C: {action} "
+                                f"{', '.join(done) if done else 'nothing (none of ' + ', '.join(names) + ' running)'}")
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            self.last_result = f"{cards}: {action} failed: {e}"[:300]
+        log(f"Thermal guard: {self.last_result}.")

@@ -126,6 +126,14 @@ DEFAULTS = {
     "perf_busy_pct": 20,
     "perf_power_w": 80,
 
+    # Thermal guard (guard.py): the last line behind the fans. At guard_limit_c
+    # junction it restarts/stops the listed containers once per overheat.
+    "guard_enabled": False,
+    "guard_limit_c": 95,
+    "guard_cooldown_sec": 60,
+    "guard_action": "restart",   # "restart" or "stop"
+    "guard_containers": [],      # container names, e.g. ["quartz", "llaminar", "maya"]
+
     "paused": False,
     "temp_unit": "F",            # dashboard display only; everything inside stays Celsius
     "presets": {},               # user presets: name -> {PRESET_KEYS}
@@ -176,6 +184,9 @@ SCHEMA = {
     "perf_idle_sec": (float, 0, 86400),
     "perf_busy_pct": (float, 0, 100),
     "perf_power_w": (float, 0, 400),
+    "guard_enabled": (bool, None, None),
+    "guard_limit_c": (float, 60, 110),
+    "guard_cooldown_sec": (float, 10, 3600),
     "paused": (bool, None, None),
     "temp_unit": (str, ("F", "C"), None),
     "jbod_enabled": (bool, None, None),
@@ -191,6 +202,21 @@ SCHEMA = {
 }
 
 CURVE_KEYS = ("jbod_curve",)
+GUARD_ACTIONS = ("restart", "stop")
+
+
+def _special(key, value):
+    """guard_containers (list of names) and guard_action (choice)."""
+    if key == "guard_containers":
+        import guard
+        return guard.clean_names(value)
+    v = str(value).strip().lower()
+    if v not in GUARD_ACTIONS:
+        raise ValueError(f"guard_action must be one of {GUARD_ACTIONS}")
+    return v
+
+
+SPECIAL_KEYS = ("guard_containers", "guard_action")
 
 # Keys from the old trigger/cooldown/held model. Dropped on load.
 # The 2026-12 overhaul replaced the GPU curve, load minimum and HBM offset
@@ -259,6 +285,11 @@ def _normalize(data: dict) -> dict:
                     out[k][str(name)[:40]] = _clean_preset(p)
                 except (ValueError, TypeError, IndexError, KeyError, AttributeError):
                     pass
+        elif k in SPECIAL_KEYS:
+            try:
+                out[k] = _special(k, v)
+            except (ValueError, TypeError):
+                pass
         elif k in SCHEMA:
             try:
                 out[k] = _coerce(k, v)
@@ -330,6 +361,8 @@ def save(partial: dict) -> dict:
         for k, v in partial.items():
             if k in CURVE_KEYS:
                 current[k] = clean_curve(v)
+            elif k in SPECIAL_KEYS:
+                current[k] = _special(k, v)
             elif k in SCHEMA:
                 current[k] = _coerce(k, v)
         _write(current)

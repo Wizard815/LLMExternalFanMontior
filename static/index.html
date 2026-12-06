@@ -287,6 +287,9 @@ const FIELDS = [
     ['remember_sec', 'Remember', 's'], ['min_fan_pct', 'Idle minimum', '%'], ['ilo_baseline_pct', 'iLO on its own (0 = learn)', '%']]],
   ['Safety', 'This far over a target the fans go straight to 100 %. If the GPU sensors vanish, the failsafe minimum is set.', [
     ['emergency_over_c', 'Emergency at target +', 'dT'], ['failsafe_fan_pct', 'Sensors lost →', '%'], ['failsafe_after_polls', 'After missed polls', ''], ['quantize_pct', 'Round up to', '%']]],
+  ['Thermal guard (optional)', 'Last line behind the fans: at this junction temperature it restarts (or stops) the listed containers once per overheat, e.g. quartz, llaminar, maya. Needs the restart-only fan-bridge-docker-proxy; without it, it only logs what it would do.', [
+    ['guard_enabled', 'Enabled', 'bool'], ['guard_limit_c', 'Trip at junction', 'temp'], ['guard_cooldown_sec', 'At most every', 's'],
+    ['guard_action', 'Action', 'select:restart,stop'], ['guard_containers', 'Containers', 'text']]],
   ['Argos (optional)', 'Address of Argos (or llama-swap), e.g. http://argos:8080 on the same Docker network. Models: comma list of name fragments that run on these MI50s (empty = every model, including ones on other cards or GPU nodes). An API key goes in the ARGOS_API_KEY env var.', [
     ['argos_url', 'Address', 'text'], ['argos_models', 'Models on these GPUs', 'text'], ['argos_poll_sec', 'Check every', 's']]],
   ['GPU perf on demand', 'Locks clocks high while the GPUs are in use, back to auto after the idle time. Needs the writable sysfs mounts.', [
@@ -413,7 +416,7 @@ function renderStatus() {
   if (ilo.ambient_c != null) bits.push(`ambient ${tu(ilo.ambient_c)}`);
   if (ilo.error) bits.push('read error: ' + ilo.error);
   $('iloSub').textContent = bits.join(' · ');
-  $('errBox').textContent = st.last_error || '';
+  $('errBox').textContent = [st.last_error, st.guard_enabled && st.guard_last_result ? 'Thermal guard: ' + cText(st.guard_last_result) : ''].filter(Boolean).join(' · ');
 
   $('gpus').innerHTML = (st.gpus || []).map(g => {
     const loaded = (st.loaded_cards || []).includes(g.card);

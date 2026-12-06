@@ -49,6 +49,10 @@ services:
       # Optional: one of Argos's API keys, if it has any, so fan-bridge can see
       # models load and requests run (set the Argos address in the dashboard).
       - ARGOS_API_KEY=
+      # Thermal guard (guard.py, off until guard_enabled is set on the dashboard):
+      # at guard_limit_c it restarts/stops guard_containers through the
+      # restart-only proxy below. Remove this line to keep it log-only.
+      - GUARD_DOCKER_URL=http://fan-bridge-docker-proxy:2375
       - UNRAID_DISKS_INI=/unraid/disks.ini
 
     volumes:
@@ -71,3 +75,20 @@ services:
     # Only for jbod_source = smartctl (fresh temps every 30 s instead of
     # Unraid's poll interval): smartctl needs the raw disks.
     # privileged: true
+
+  # Restart-only Docker API for the thermal guard: POST
+  # /containers/<name>/(stop|restart|kill) and nothing else - no listing, no
+  # create, no exec, no images. (The proxy checks POST before ALLOW_RESTARTS,
+  # so POST=1 is needed; CONTAINERS stays 0 or every /containers path opens.)
+  # Not published; only fan-bridge can reach it.
+  fan-bridge-docker-proxy:
+    image: tecnativa/docker-socket-proxy:v0.5.0
+    container_name: fan-bridge-docker-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 0
+      ALLOW_RESTARTS: 1
+      POST: 1
+      DISABLE_IPV6: 1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro

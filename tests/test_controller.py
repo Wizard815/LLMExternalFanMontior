@@ -67,8 +67,8 @@ def test_steady_inside_deadband_then_hold_then_ramp_then_handoff():
 
 def test_never_steps_down_while_heating():
     c = loop.FloorController(); c.adopt(50, 0)
-    assert c.decide(-12, 100, S, rate=1)[:2] == (50, "steady")
-    assert c.decide(-12, 101, S)[:2] == (45, "ramp")   # the hold ran from adopt() at 0
+    assert c.decide(-8, 100, S, rate=1)[:2] == (50, "steady")
+    assert c.decide(-8, 101, S)[:2] == (45, "ramp")   # the hold ran from adopt() at 0
 
 
 def test_predicted_overshoot_raises_early():
@@ -183,3 +183,22 @@ def test_falling_after_a_raise_waits_instead_of_adding_more():
     c.last_raise_ts = 0
     assert c.decide(2, 10, S, rate=-0.5, baseline=20)[:2] == (50, "steady")
     assert c.decide(2, 11, S, rate=0.0, baseline=20)[0] == 55
+
+
+def test_idle_sensor_flicker_does_not_stall_the_step_down():
+    # 49/50 C flicker reads as "rising" now and then; far under target it must not block steps
+    c = loop.FloorController(); c.adopt(40, 0)
+    d, ph, _, _ = c.decide(-35, 45, S, rate=0.5); assert (d, ph) == (35, "ramp")
+    c.commit(d)
+    # near the target, rising still holds the speed
+    c = loop.FloorController(); c.adopt(40, 0)
+    assert c.decide(-6, 45, S, rate=0.5)[:2] == (40, "steady")
+
+
+def test_guard_settings_validate():
+    s = config.save({"guard_containers": "quartz, maya  bad/name", "guard_action": "STOP", "guard_limit_c": 200})
+    assert s["guard_containers"] == ["quartz", "maya"] and s["guard_action"] == "stop" and s["guard_limit_c"] == 110
+    try:
+        config.save({"guard_action": "kill"}); assert False
+    except ValueError:
+        pass

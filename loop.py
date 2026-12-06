@@ -46,6 +46,7 @@ import threading
 import time
 
 import config
+import guard as thermal_guard
 import ilo_fan
 import jbod
 import mclk
@@ -239,7 +240,9 @@ class FloorController:
         pred = over if predicted is None else max(over, predicted)
         cur = self.floor if self._in_control(noop) else None
         busy_min = s["busy_floor_pct"] if busy else 0
-        rising = rate >= RISING_C_PER_S
+        # Rising only counts near the target: well under it (idle 49/50 C
+        # sensor flicker) it must not stall the step-down.
+        rising = rate >= RISING_C_PER_S and over > -2 * s["deadband_c"]
         if busy:
             self.busy_ts = now
         # Remember what this load needs, so bursty work (a chat, an agent
@@ -354,6 +357,7 @@ def run_forever(ilo) -> None:
     ctl = FloorController()
     trend = Trend()
     perf_ctl = perf.PerfController()
+    tguard = thermal_guard.Guard()
     writer = IloWriter(ilo)
     threading.Thread(target=_supervise, args=(writer.run,), daemon=True, name="ilo-writer").start()
     no_temps = 0
@@ -467,6 +471,11 @@ def run_forever(ilo) -> None:
                     pass
                 perf_state = {"perf_mode": "error (high)", "perf_idle_remaining_sec": 0}
             _set(**perf_state)
+            try:
+                tguard.check(gpus, s, now, _log)
+            except Exception as e:
+                _log(f"Thermal guard error: {e}")
+            _set(**tguard.state(s))
             rate = trend.add(now, hot["over"])
             predicted_over = predict(hot["over"], rate, s)
             desired, phase, countdown, target = ctl.decide(
