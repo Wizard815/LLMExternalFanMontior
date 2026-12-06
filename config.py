@@ -26,6 +26,12 @@ CURVE_POINTS = 6
 # MI50 junction throttles around 100-105 C and HBM2 is rated to ~95 C, so
 # 85 C on both still leaves 10+ C of room. A card's own crit limit (sysfs
 # temp*_crit) always caps the target at crit - CRIT_MARGIN_C.
+# Curve mode (control_mode = "curve"): fan minimum straight from the hottest
+# of junction and HBM + mem_offset_c, the way fan-bridge worked before the
+# targets. Your saved curve is kept.
+DEFAULT_CURVE = [[60, 15], [70, 25], [78, 35], [84, 50], [90, 70], [96, 100]]
+CONTROL_MODES = ("targets", "curve")
+
 DEFAULT_TARGET_C = 85
 DEFAULT_HBM_TARGET_C = 85
 CRIT_MARGIN_C = 5
@@ -59,6 +65,12 @@ BUILTIN_PRESETS = {
 }
 
 DEFAULTS = {
+    # "targets": hold the GPUs at target_c / hbm_target_c with the least fan.
+    # "curve": fan minimum from the curve (thresholds), as before.
+    "control_mode": "targets",
+    "thresholds": DEFAULT_CURVE,
+    "mem_offset_c": 11,          # curve mode: HBM counts as this much hotter
+
     # Targets: the hottest junction and the hottest HBM are each held at or
     # under these. Over target -> the fan minimum goes up; more than
     # deadband_c under it (and not heating up) -> it comes back down.
@@ -155,6 +167,7 @@ DEFAULTS = {
 
 # key -> (type, min, max). None bounds = unbounded.
 SCHEMA = {
+    "mem_offset_c": (float, 0, 40),
     "target_c": (float, 60, 95),
     "hbm_target_c": (float, 60, 92),
     "deadband_c": (float, 1, 20),
@@ -201,12 +214,17 @@ SCHEMA = {
     "jbod_poll_sec": (float, 2, 60),
 }
 
-CURVE_KEYS = ("jbod_curve",)
+CURVE_KEYS = ("jbod_curve", "thresholds")
 GUARD_ACTIONS = ("restart", "stop")
 
 
 def _special(key, value):
     """guard_containers (list of names) and guard_action (choice)."""
+    if key == "control_mode":
+        v = str(value).strip().lower()
+        if v not in CONTROL_MODES:
+            raise ValueError(f"control_mode must be one of {CONTROL_MODES}")
+        return v
     if key == "guard_containers":
         import guard
         return guard.clean_names(value)
@@ -216,14 +234,14 @@ def _special(key, value):
     return v
 
 
-SPECIAL_KEYS = ("guard_containers", "guard_action")
+SPECIAL_KEYS = ("guard_containers", "guard_action", "control_mode")
 
 # Keys from the old trigger/cooldown/held model. Dropped on load.
-# The 2026-12 overhaul replaced the GPU curve, load minimum and HBM offset
-# with targets; presets saved in the old shape are dropped too.
+# load_floor_pct became busy_floor_pct in the 2026-12 overhaul; presets saved
+# in the old curve shape are dropped (the curve itself is kept for curve mode).
 _OBSOLETE = {"target_max_c", "max_fan_pct", "hysteresis_c", "cooldown_sec", "release_sec",
              "idle_poll_sec", "active_poll_sec", "target_fan_ids", "thresholds_customized",
-             "thresholds", "load_floor_pct", "mem_offset_c"}
+             "load_floor_pct"}
 
 _lock = threading.Lock()
 _cache = {"mtime": None, "data": None}

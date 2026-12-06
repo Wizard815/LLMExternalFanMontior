@@ -138,7 +138,7 @@ def test_old_curve_settings_migrate():
                    "hold_sec": 30, "presets": {"Old": {"thresholds": [[60, 15]] * 6, "load_floor_pct": 40}}}, f)
     config._cache["mtime"] = None
     s = config.load()
-    assert "thresholds" not in s and "load_floor_pct" not in s and "mem_offset_c" not in s
+    assert "load_floor_pct" not in s and len(s["thresholds"]) == 6     # the curve is kept (cleaned) for curve mode
     assert s["target_c"] == config.DEFAULT_TARGET_C and s["hold_sec"] == 30 and s["presets"] == {}
 
 
@@ -202,3 +202,29 @@ def test_guard_settings_validate():
         config.save({"guard_action": "kill"}); assert False
     except ValueError:
         pass
+
+
+def test_curve_mode_up_at_once_down_with_handoff():
+    s = {**S, "control_mode": "curve"}
+    assert loop.curve_pct(50, config.DEFAULT_CURVE) == 0
+    assert loop.curve_pct(74, config.DEFAULT_CURVE) == 30
+    c = loop.FloorController(); c.commit(0)
+    assert c.decide_curve(10, 0, s, baseline=20)[:2] == (0, "ilo")          # under iLO's own speed
+    d, ph, _, _ = c.decide_curve(48, 1, s, baseline=20); assert (d, ph) == (50, "raise"); c.commit(d)
+    d, ph, cd, _ = c.decide_curve(30, 2, s, baseline=20); assert (d, ph, cd) == (50, "hold", 44)
+    d, ph, _, _ = c.decide_curve(30, 47, s, baseline=20); assert (d, ph) == (45, "ramp"); c.commit(d)
+    d, _, _, _ = c.decide_curve(0, 200, s, baseline=20, idle=True); assert d == 40; c.commit(40)
+    c.commit(25)
+    d, ph, _, _ = c.decide_curve(0, 300, s, baseline=20, idle=True); assert (d, ph) == (0, "ramp")
+
+
+def test_curve_temp_and_saved_curve_kept():
+    gpus = [{"card": "a", "fan_curve_c": 70, "memory_c": 65}]
+    assert loop.curve_temp(gpus, 11)["temp"] == 76
+    import json
+    with open(config.SETTINGS_PATH, "w") as f:
+        json.dump({"thresholds": [[55, 10], [65, 20], [75, 30], [85, 50], [92, 80], [97, 100]], "mem_offset_c": 9}, f)
+    config._cache["mtime"] = None
+    s = config.load()
+    assert s["thresholds"][0] == [55, 10] and s["mem_offset_c"] == 9 and s["control_mode"] == "targets"
+    assert config.save({"control_mode": "CURVE"})["control_mode"] == "curve"

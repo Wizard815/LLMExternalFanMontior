@@ -25,6 +25,11 @@ driven from the drive temperatures, in a 3D-printed hinged hanger. See
   rated to about 95 °C, so 85 °C still leaves 10+ °C. Under target, iLO runs
   the fans alone. A card's own limit (`temp*_crit`) always caps a target
   5 °C under it.
+- **Or a curve (optional):** *GPU fan control → Curve* (`control_mode:
+  "curve"`) sets the fan minimum straight from a 6-point curve on the hottest
+  of junction and HBM + `mem_offset_c`, the way fan-bridge used to. Up is at
+  once; coming down uses the same hold, pace and handoff as target mode. A
+  curve you saved before the overhaul is kept.
 - **Smooth takeover:** over target (or heading there fast, `predict_sec`),
   the minimum goes up `raise_pct_per_c` per degree over, at most every
   `raise_every_sec`. The first raise starts from what the fans are actually
@@ -130,6 +135,8 @@ re-reads it every cycle. Main keys:
 
 | Key | Default | Meaning |
 |---|---|---|
+| `control_mode` | `targets` | `targets` or `curve` |
+| `thresholds` / `mem_offset_c` | 6-point curve / 11 | curve mode: `[temp_c, fan_pct]` points, and how much hotter HBM counts |
 | `target_c` / `hbm_target_c` | 85 / 85 | hottest junction / HBM is held at or under this (°C) |
 | `deadband_c` | 5 | this far under target before stepping down |
 | `emergency_over_c` | 8 | this far over a target: 100 % |
@@ -151,9 +158,9 @@ re-reads it every cycle. Main keys:
 | `perf_idle_sec` | 600 | idle time before `auto` |
 | `perf_busy_pct` / `perf_power_w` | 20 / 80 | what counts as "in use" |
 
-Settings from older versions are dropped on first load: the curve
-(`thresholds`), `load_floor_pct` and `mem_offset_c` (December 2026 overhaul),
-and presets saved with a curve. Set your targets again and re-save presets.
+From older versions, `load_floor_pct` (now `busy_floor_pct`) and presets
+saved with a curve are dropped on first load. The curve and `mem_offset_c`
+are kept for curve mode.
 
 API: `GET /api/state`, `GET /api/history?since=<ts>`,
 `POST /api/settings` (any subset of the keys above, JSON),

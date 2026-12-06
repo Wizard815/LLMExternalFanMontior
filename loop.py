@@ -150,6 +150,31 @@ def hottest(gpus: list, s: dict) -> dict:
     return best
 
 
+def curve_temp(gpus: list, mem_offset) -> dict:
+    """Curve mode: the hottest of junction (or edge) and HBM + mem_offset."""
+    best = {}
+    for g in gpus:
+        cands = []
+        if g.get("fan_curve_c") is not None:
+            cands.append((g["fan_curve_c"], g.get("fan_curve_kind") or "junction"))
+        if g.get("memory_c") is not None and mem_offset is not None:
+            cands.append((g["memory_c"] + mem_offset, f"HBM +{mem_offset:g}"))
+        for v, src in cands:
+            if not best or v > best["temp"]:
+                best = {"temp": v, "card": g.get("card"), "source": src}
+    return best
+
+
+def curve_pct(temp: float, curve: list) -> float:
+    """Linear between points, 0 below the first (iLO decides), last % above the top."""
+    if temp < curve[0][0]:
+        return 0
+    for (t0, p0), (t1, p1) in zip(curve, curve[1:]):
+        if temp < t1:
+            return p0 + (temp - t0) / (t1 - t0) * (p1 - p0)
+    return curve[-1][1]
+
+
 def loaded_cards(gpus: list, s: dict) -> list:
     return [g["card"] for g in gpus
             if (g.get("power_w") is not None and g["power_w"] >= s["load_power_w"])
@@ -309,6 +334,44 @@ class FloorController:
         return cur, "ramp", round(every - (now - self.last_step_ts)), cur
 
 
+    def decide_curve(self, want: float, now: float, s: dict, *, rising=False,
+                     busy=False, idle=False, baseline=None):
+        """Curve mode: want is the curve's % for the (predicted) temperature.
+        Up at once to the curve; down with the same hold, pace and handoff as
+        the target mode. Returns (desired floor, phase, countdown_sec, target_pct)."""
+        lo, q = s["min_fan_pct"], s["quantize_pct"]
+        noop = max(lo, baseline or 0)
+        cur = self.floor if self._in_control(noop) else None
+        target = max(_q_up(want, q), _q_up(s["busy_floor_pct"] if busy else 0, q))
+        if busy:
+            self.busy_ts = now
+        if target > noop and (cur is None or target >= cur):
+            self.hot_ts, self.last_step_ts = now, None
+            if cur is None or target > cur:
+                self.rise_ts = self.rise_ts or now
+                return target, "raise", 0, target
+            return cur, "steady", 0, target
+        if cur is None:
+            self.hot_ts = self.last_step_ts = self.rise_ts = None
+            return lo, "ilo", 0, target
+        if rising:
+            self.hot_ts = now if self.hot_ts is None else self.hot_ts
+            return cur, "steady", 0, target
+        if self.hot_ts is None:
+            self.hot_ts = now
+        hold = 0 if idle else s["hold_sec"]
+        if now - self.hot_ts < hold:
+            return cur, "hold", round(hold - (now - self.hot_ts)), target
+        every = s["idle_step_down_sec"] if idle else s["step_down_sec"] * (BUSY_SLOWDOWN if busy else 1)
+        if self.last_step_ts is None or now - self.last_step_ts >= every:
+            self.last_step_ts = now
+            nxt = max(cur - s["step_down_pct"], target)
+            if nxt <= noop:
+                return lo, "ramp", 0, target
+            return nxt, "ramp", round(every) if nxt > target else 0, target
+        return cur, "ramp", round(every - (now - self.last_step_ts)), target
+
+
 class IloWriter:
     """Sends fan-minimum PATCHes on its own thread. Only the newest request
     is sent; results come back through `results` for the loop to commit."""
@@ -421,7 +484,8 @@ def run_forever(ilo) -> None:
             continue
 
         gpus = ilo_fan.get_gpu_sensors()
-        hot = hottest(gpus, s)
+        curve_mode = s["control_mode"] == "curve"
+        hot = curve_temp(gpus, s["mem_offset_c"]) if curve_mode else hottest(gpus, s)
         temp = hot.get("temp")
         rate, predicted_over = 0.0, None
         loaded = loaded_cards(gpus, s)
@@ -476,12 +540,23 @@ def run_forever(ilo) -> None:
             except Exception as e:
                 _log(f"Thermal guard error: {e}")
             _set(**tguard.state(s))
-            rate = trend.add(now, hot["over"])
-            predicted_over = predict(hot["over"], rate, s)
-            desired, phase, countdown, target = ctl.decide(
-                hot["over"], now, s, predicted=predicted_over, rate=rate,
-                busy=busy, idle=idle, baseline=baseline, fans_now=fans_avg)
-            reason = _reason(hot, predicted_over, rate, phase, busy_why)
+            if curve_mode:
+                rate = trend.add(now, temp)
+                ahead = predict(temp, rate, s)
+                want = curve_pct(ahead, s["thresholds"])
+                desired, phase, countdown, target = ctl.decide_curve(
+                    want, now, s, rising=rate >= RISING_C_PER_S and want > 0,
+                    busy=busy, idle=idle, baseline=baseline)
+                hot = {**hot, "target": None, "over": None}
+                predicted_over = None
+                reason = (f"curve at {ahead:.0f}\u00b0C \u2192 {round(want)}%" + (f"; {busy_why}" if busy_why else ""))
+            else:
+                rate = trend.add(now, hot["over"])
+                predicted_over = predict(hot["over"], rate, s)
+                desired, phase, countdown, target = ctl.decide(
+                    hot["over"], now, s, predicted=predicted_over, rate=rate,
+                    busy=busy, idle=idle, baseline=baseline, fans_now=fans_avg)
+                reason = _reason(hot, predicted_over, rate, phase, busy_why)
 
         if desired != ctl.floor and desired != pending:
             pending = desired
@@ -502,13 +577,15 @@ def run_forever(ilo) -> None:
                 history.append([round(now, 1),
                                 round(temp, 1) if temp is not None else None,
                                 ctl.floor, fans_avg,
-                                round(hot["target"], 1) if hot else None])
+                                round(hot["target"], 1) if hot.get("target") is not None else None])
             state.update(
                 gpus=gpus, control_c=temp, control_card=hot.get("card"), control_source=hot.get("source"),
-                control_target_c=round(hot["target"], 1) if hot else None,
-                over_c=round(hot["over"], 1) if hot else None,
+                control_target_c=round(hot["target"], 1) if hot.get("target") is not None else None,
+                over_c=round(hot["over"], 1) if hot.get("over") is not None else None,
                 rate_c_per_s=round(rate, 2),
-                predicted_c=round(hot["target"] + predicted_over, 1) if predicted_over is not None else None,
+                predicted_c=(round(hot["target"] + predicted_over, 1) if predicted_over is not None
+                             else round(predict(temp, rate, s), 1) if temp is not None and curve_mode else None),
+                control_mode=s["control_mode"],
                 target_pct=target, floor_pct=ctl.floor, pending_pct=pending,
                 baseline_pct=baseline, baseline_source=b_src,
                 phase=phase, countdown_sec=countdown, reason=reason,
