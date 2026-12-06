@@ -401,7 +401,7 @@ $('presets').addEventListener('click', e => {
 // ---------- status ----------
 const PHASES = {
   starting: ['Starting', ''], ilo: ['iLO in control', 'good'], raise: ['Raising', 'info'], steady: ['Holding speed', 'info'],
-  hold: ['Room again, waiting', 'info'], ramp: ['Stepping down', 'info'], emergency: ['Emergency: 100 %', 'crit'],
+  approach: ['Ramping with the heat', 'info'], hold: ['Room again, waiting', 'info'], ramp: ['Stepping down', 'info'], emergency: ['Emergency: 100 %', 'crit'],
   failsafe: ['Failsafe: sensors lost', 'crit'], paused: ['Paused', 'warn'],
 };
 // Server text says "86°C" / "1.4°C/s"; rewrite it in the display unit.

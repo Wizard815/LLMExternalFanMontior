@@ -11,7 +11,8 @@ import models  # noqa: E402
 
 S = {**config.DEFAULTS, "target_c": 85, "hbm_target_c": 85, "deadband_c": 5, "emergency_over_c": 8,
      "raise_every_sec": 5, "raise_pct_per_c": 2.5, "hold_sec": 45, "step_down_sec": 20, "step_down_pct": 5,
-     "idle_step_down_sec": 5, "busy_floor_pct": 0, "min_fan_pct": 0, "quantize_pct": 5}
+     "idle_step_down_sec": 5, "busy_floor_pct": 0, "min_fan_pct": 0, "quantize_pct": 5,
+     "approach_c": 0, "max_step_pct": 25}   # approach off here; its own tests below
 
 
 def test_hottest_picks_the_sensor_closest_to_its_target():
@@ -77,11 +78,11 @@ def test_predicted_overshoot_raises_early():
     assert (d, ph) == (25, "raise")
 
 
-def test_busy_slows_steps_and_idle_skips_hold():
+def test_busy_no_longer_slows_steps_and_idle_skips_hold():
     c = loop.FloorController(); c.adopt(40, 0)
     d, ph, _, _ = c.decide(-20, 45, S, busy=True); assert (d, ph) == (35, "ramp"); c.commit(d)
-    assert c.decide(-20, 70, S, busy=True)[0] == 35                    # 3 x 20 s while busy
-    assert c.decide(-20, 106, S, busy=True)[0] == 30
+    assert c.decide(-20, 60, S, busy=True)[0] == 35                    # step_down_sec, busy or not
+    assert c.decide(-20, 66, S, busy=True)[0] == 30
     c = loop.FloorController(); c.adopt(40, 0)
     d, ph, _, _ = c.decide(-20, 1, S, idle=True); assert (d, ph) == (35, "ramp"); c.commit(d)
     assert c.decide(-20, 6, S, idle=True)[0] == 30                     # every idle_step_down_sec
@@ -90,7 +91,7 @@ def test_busy_slows_steps_and_idle_skips_hold():
 def test_busy_floor_spins_up_before_the_heat_and_pins_the_ramp():
     s = {**S, "busy_floor_pct": 35}
     c = loop.FloorController(); c.commit(0)
-    d, ph, _, _ = c.decide(-30, 0, s, busy=True, baseline=20); assert (d, ph) == (35, "raise"); c.commit(d)
+    d, ph, _, _ = c.decide(-30, 0, s, busy=True, baseline=20); assert (d, ph) == (35, "approach"); c.commit(d)
     assert c.decide(-30, 200, s, busy=True, baseline=20)[:2] == (35, "steady")
     assert c.decide(-30, 400, s, busy=False, baseline=20)[:2] == (30, "ramp")   # long since cool: no extra hold
     assert c.decide(-30, 0, {**s, "busy_floor_pct": 0}, busy=True, baseline=20)[0] == 35   # off: no raise
@@ -158,16 +159,13 @@ def test_presets_roundtrip():
     assert "Mine" not in s["presets"]
 
 
-def test_bursty_load_remembers_the_speed_it_needed():
-    c = loop.FloorController(); c.commit(40)
-    d, _, _, _ = c.decide(1, 0, S, busy=True, baseline=20); assert d == 45; c.commit(d)   # 40 was too low
-    c.commit(55)                                                        # (more raises later)
-    # the burst is over, a lull well under target: comes down to 45, never 40
-    d, _, _, _ = c.decide(-10, 46, S, baseline=20); assert d == 50; c.commit(d)
-    d, _, _, _ = c.decide(-10, 51, S, baseline=20); assert d == 45; c.commit(d)
-    assert c.decide(-10, 56, S, baseline=20)[:2] == (45, "steady")
-    # 60 s after the last busy moment the memory is gone and it comes down
-    d, ph, _, _ = c.decide(-20, 61, S, baseline=20); assert (d, ph) == (40, "ramp")
+def test_overshoot_is_not_remembered_and_comes_back_down():
+    c = loop.FloorController(); c.commit(75)                           # raised too far
+    c.hot_ts = 0
+    assert c.decide(-10, 30, S, busy=True, baseline=20)[:2] == (75, "hold")
+    d, ph, _, _ = c.decide(-10, 46, S, busy=True, baseline=20); assert (d, ph) == (70, "ramp"); c.commit(d)
+    d, _, _, _ = c.decide(-10, 66, S, busy=True, baseline=20); assert d == 65; c.commit(d)
+    assert c.decide(-3, 90, S, busy=True, baseline=20)[:2] == (65, "steady")   # back in the band: stays
 
 
 def test_no_work_and_cool_comes_down_fast():
@@ -229,3 +227,27 @@ def test_curve_temp_and_saved_curve_kept():
     s = config.load()
     assert s["thresholds"][0] == [55, 10] and s["mem_offset_c"] == 9 and s["control_mode"] == "curve"
     assert config.save({"control_mode": "Targets"})["control_mode"] == "targets"
+
+
+A = {**S, "approach_c": 20, "approach_pct": 45, "max_step_pct": 10}
+
+
+def test_approach_ramps_with_the_heat_from_ilo():
+    c = loop.FloorController()
+    assert c.decide(-25, 0, A, baseline=5)[:2] == (0, "ilo")           # 60 C: iLO's job
+    d, ph, _, _ = c.decide(-15, 1, A, baseline=5, fans_now=5)          # 70 C: a quarter of the way
+    assert (d, ph) == (15, "approach"); c.commit(d)
+    assert c.decide(-5, 3, A, baseline=5)[:2] == (15, "approach")      # waits raise_every_sec
+    d, ph, _, _ = c.decide(-5, 7, A, baseline=5); assert (d, ph) == (25, "approach"); c.commit(d)   # +max_step
+    d, _, _, _ = c.decide(-5, 13, A, baseline=5); assert d == 35; c.commit(d)   # the line says 35 at -5
+    assert c.decide(-5, 19, A, baseline=5)[:2] == (35, "steady")
+
+
+def test_raises_wait_for_the_fans_to_catch_up():
+    c = loop.FloorController(); c.commit(40)
+    d, ph, _, _ = c.decide(4, 0, A, baseline=5, fans_now=40); assert (d, ph) == (50, "raise"); c.commit(d)
+    assert c.decide(4, 6, A, baseline=5, fans_now=41)[:2] == (50, "raise")   # still spinning up
+    d, _, _, _ = c.decide(4, 7, A, baseline=5, fans_now=48); assert d == 60    # caught up: next raise
+    c.commit(60)
+    assert c.decide(4, 13, A, baseline=5, fans_now=40)[0] == 60
+    assert c.decide(4, 22, A, baseline=5, fans_now=40)[0] == 70               # readback stale: go anyway

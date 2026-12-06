@@ -88,6 +88,13 @@ DEFAULTS = {
     # raise starts from what iLO is already running, so taking over never
     # dips or stalls.
     "raise_every_sec": 5,
+    # Approach: from approach_c under the target the fan minimum follows a
+    # line from what iLO runs on its own up to approach_pct at the target, so
+    # the fans come up with the heat. 0 = off (nothing until the target).
+    "approach_c": 20,
+    "approach_pct": 45,
+    # Biggest single change on the way up (emergency aside).
+    "max_step_pct": 10,
     "raise_pct_per_c": 2.5,
     "predict_sec": 3,            # look ahead along a rising temperature this many seconds (0 = off)
 
@@ -180,6 +187,9 @@ SCHEMA = {
     "hbm_target_c": (float, 60, 92),
     "deadband_c": (float, 1, 20),
     "emergency_over_c": (float, 3, 20),
+    "approach_c": (float, 0, 40),
+    "approach_pct": (int, 0, 100),
+    "max_step_pct": (int, 5, 50),
     "raise_every_sec": (float, 1, 60),
     "raise_pct_per_c": (float, 0.5, 10),
     "idle_step_down_sec": (float, 1, 600),

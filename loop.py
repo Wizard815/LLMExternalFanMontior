@@ -262,60 +262,80 @@ class FloorController:
                busy=False, idle=False, baseline=None, fans_now=None):
         """over: control temp minus its target (C), rate: how fast it moves
         (C/s). fans_now: what the chassis fans are actually running at (iLO
-        readback), if known. Returns (desired floor, phase, countdown_sec, target_pct)."""
+        readback), if known. Returns (desired floor, phase, countdown_sec, target_pct).
+
+        Three parts:
+          approach  from approach_c under the target, a gentle line from what
+                    iLO runs on its own up to approach_pct at the target, so
+                    the fans come up with the heat instead of all at once.
+          over      past the target, raise by raise_pct_per_c per degree (at
+                    most max_step_pct), and only once the fans have actually
+                    reached the last speed asked for and raise_every_sec has
+                    passed: no stacking raises on top of fans still spinning up.
+          under     inside the deadband the speed stays put. Below it (and not
+                    heating up), after hold_sec from the last time over target,
+                    step down step_down_pct every step_down_sec toward the
+                    approach line, then hand back to iLO.
+        """
         lo, q = s["min_fan_pct"], s["quantize_pct"]
         noop = max(lo, baseline or 0)                  # a floor at or below this changes nothing
         pred = over if predicted is None else max(over, predicted)
         cur = self.floor if self._in_control(noop) else None
-        busy_min = s["busy_floor_pct"] if busy else 0
-        # Rising only counts near the target: well under it (idle 49/50 C
-        # sensor flicker) it must not stall the step-down.
+        busy_min = _q_up(s["busy_floor_pct"], q) if busy else 0
         rising = rate >= RISING_C_PER_S and over > -2 * s["deadband_c"]
+        max_step = max(q, s["max_step_pct"])
         if busy:
             self.busy_ts = now
-        # Remember what this load needs, so bursty work (a chat, an agent
-        # loop) settles on one speed instead of sawing between two. Forgotten
-        # remember_sec after the work stops, or at once when nothing is loaded.
-        if idle or (self.busy_ts is None or now - self.busy_ts > s["remember_sec"]):
-            self.need_pct = None
 
         if over >= s["emergency_over_c"]:
             self.hot_ts, self.last_raise_ts, self.last_step_ts = now, now, None
             self.rise_ts = self.rise_ts or now
             return 100, "emergency", 0, 100
 
+        span = s["approach_c"]
+        approach = 0
+        if span > 0 and s["approach_pct"] > noop and pred > -span:
+            frac = min(1.0, (pred + span) / span)
+            approach = noop + frac * (s["approach_pct"] - noop)
+        floor_want = max(_q_up(approach, q), busy_min)
+        waited = self.last_raise_ts is None or now - self.last_raise_ts >= s["raise_every_sec"]
+        start = cur if cur is not None else max(noop, fans_now or 0)
+
         if pred > 0:
             self.hot_ts, self.last_step_ts = now, None
-            if cur is not None and self.last_raise_ts is not None and now - self.last_raise_ts < s["raise_every_sec"]:
-                return cur, "raise", round(s["raise_every_sec"] - (now - self.last_raise_ts)), cur
+            caught_up = cur is None or fans_now is None or fans_now >= cur - q
+            stale = self.last_raise_ts is not None and now - self.last_raise_ts >= 3 * s["raise_every_sec"]
+            if cur is not None and (not waited or not (caught_up or stale)):
+                return cur, "raise", round(max(0, s["raise_every_sec"] - (now - self.last_raise_ts))), cur
             if cur is not None and rate <= -FALLING_C_PER_S:
                 return cur, "steady", 0, cur          # the last raise is already working: wait
-            start = cur if cur is not None else max(noop, fans_now or 0)
-            if cur is not None and (busy or self.busy_ts is not None):
-                self.need_pct = max(self.need_pct or 0, _q_up(cur + q, q))
-            step = min(MAX_RAISE_PCT, max(q, pred * s["raise_pct_per_c"]))
-            want = max(_q_up(start + step, q), _q_up(busy_min, q))
+            step = min(max_step, max(q, pred * s["raise_pct_per_c"]))
+            want = max(_q_up(start + step, q), floor_want)
+            want = min(want, _q_up(start + max_step, q)) if cur is not None else want
             self.last_raise_ts = now
             self.rise_ts = self.rise_ts or now
             return want, "raise", 0, want
 
-        if busy_min > noop and (cur is None or cur < _q_up(busy_min, q)):
-            want = _q_up(busy_min, q)
-            self.hot_ts, self.last_step_ts = now, None
+        if floor_want > noop and floor_want > (cur or 0):
+            # On the way up to the target: follow the approach line, max_step at a time.
+            if cur is not None and not waited:
+                return cur, "approach", round(s["raise_every_sec"] - (now - self.last_raise_ts)), floor_want
+            want = min(floor_want, _q_up(start + max_step, q)) if cur is not None else floor_want
+            want = max(want, _q_up(noop + 1, q))
+            self.hot_ts, self.last_raise_ts, self.last_step_ts = now, now, None
             self.rise_ts = self.rise_ts or now
-            return want, "raise", 0, want
+            return want, "approach", 0, floor_want
 
         if cur is None:
-            self.hot_ts = self.last_step_ts = self.last_raise_ts = self.rise_ts = self.need_pct = None
+            self.hot_ts = self.last_step_ts = self.last_raise_ts = self.rise_ts = None
             return lo, "ilo", 0, lo
 
         # In control and at or under target. Within the deadband, or while
         # heating up, keep the speed: that is where a long load settles.
-        if over > -s["deadband_c"] or rising:
-            return cur, "steady", 0, cur
+        if over > -s["deadband_c"] or rising or cur <= floor_want:
+            return cur, "steady", 0, cur              # (or already on the approach line)
 
-        # Room to come down: hold_sec after the last time it was over target
-        # (bursty loads keep resetting it only if they actually go over).
+        # Room to come down: hold_sec after the last time it was over target.
         if self.hot_ts is None:
             self.hot_ts = now
         hold = 0 if idle else s["hold_sec"]
@@ -325,17 +345,17 @@ class FloorController:
 
         # Nothing loaded, or no work and well under target: come down quickly.
         cool = idle or (not busy and over <= -2 * s["deadband_c"])
-        every = s["idle_step_down_sec"] if cool else s["step_down_sec"] * (BUSY_SLOWDOWN if busy else 1)
+        every = s["idle_step_down_sec"] if cool else s["step_down_sec"]
         if self.last_step_ts is None or now - self.last_step_ts >= every:
             self.last_step_ts = now
-            nxt = max(cur - s["step_down_pct"], _q_up(busy_min, q), self.need_pct or 0)
+            nxt = max(cur - s["step_down_pct"], floor_want)
             if nxt >= cur:
-                return cur, "steady", 0, cur          # pinned at the busy minimum or the learned need
+                return cur, "steady", 0, cur          # on the approach line already
             if nxt <= noop:
+                self.hot_ts = None
                 return lo, "ramp", 0, lo              # iLO takes it from here
             return nxt, "ramp", round(every), nxt
         return cur, "ramp", round(every - (now - self.last_step_ts)), cur
-
 
     def decide_curve(self, want: float, now: float, s: dict, *, rising=False,
                      busy=False, idle=False, baseline=None):
