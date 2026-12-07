@@ -251,3 +251,29 @@ def test_raises_wait_for_the_fans_to_catch_up():
     c.commit(60)
     assert c.decide(4, 13, A, baseline=5, fans_now=40)[0] == 60
     assert c.decide(4, 22, A, baseline=5, fans_now=40)[0] == 70               # readback stale: go anyway
+
+
+def test_request_spikes_under_target_do_not_ratchet_the_fans():
+    # Chat load: junction jumps 72 -> 87 C in 3 s every 20 s, never reaching the
+    # 90 C target. The look-ahead reads each jump as an overshoot; the floor
+    # must settle, not climb toward 100%.
+    s = {**config.DEFAULTS, "target_c": 90, "deadband_c": 6, "approach_c": 20, "approach_pct": 45,
+         "predict_sec": 2, "hold_sec": 30, "step_down_sec": 15, "raise_every_sec": 8,
+         "max_step_pct": 10, "min_fan_pct": 5, "quantize_pct": 5}
+
+    def temp(t):
+        p = t % 20
+        return 72 + 5 * p if p < 3 else 87 - 4 * (p - 3) if p < 6 else 74
+
+    c, tr, t, top = loop.FloorController(), loop.Trend(), 0.0, 0
+    while t < 600:
+        over = temp(t) - 90
+        rate = tr.add(t, over)
+        d, *_ = c.decide(over, t, s, predicted=loop.predict(over, rate, s), rate=rate,
+                         busy=True, fans_now=c.floor)
+        if d != c.floor:
+            c.commit(d)
+        if t > 120:
+            top = max(top, c.floor)
+        t += 0.5
+    assert top <= 45

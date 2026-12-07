@@ -244,6 +244,7 @@ class FloorController:
         self.rise_ts = None        # when the current raise was first detected (for latency)
         self.need_pct = None       # a speed that proved too low under this load, + one step
         self.busy_ts = None        # last time the GPUs were busy
+        self.pred_raised = False   # a look-ahead-only raise was made this episode
 
     def commit(self, pct: int) -> None:
         self.floor = pct
@@ -292,15 +293,35 @@ class FloorController:
             self.rise_ts = self.rise_ts or now
             return 100, "emergency", 0, 100
 
+        # The approach line follows the measured temperature, not the look-ahead:
+        # MI50 junction jumps 10-15 C in a second or two when a request starts
+        # and the extrapolation turned every such blip into a raise.
         span = s["approach_c"]
         approach = 0
-        if span > 0 and s["approach_pct"] > noop and pred > -span:
-            frac = min(1.0, (pred + span) / span)
+        if span > 0 and s["approach_pct"] > noop and over > -span:
+            frac = min(1.0, (over + span) / span)
             approach = noop + frac * (s["approach_pct"] - noop)
         floor_want = max(_q_up(approach, q), busy_min)
         waited = self.last_raise_ts is None or now - self.last_raise_ts >= s["raise_every_sec"]
         start = cur if cur is not None else max(noop, fans_now or 0)
 
+        if over <= 0 < pred:
+            # Only the prediction is over target. Allow one small early raise per
+            # episode (cleared by a step down or a real overshoot) and don't
+            # restart the hold clock: repeated request spikes that never reach
+            # the target must not ratchet the fans up.
+            if self.pred_raised or (cur is not None and not waited):
+                return (cur, "steady", 0, cur) if cur is not None else (lo, "ilo", 0, lo)
+            want = max(_q_up(start + q, q), floor_want)
+            self.pred_raised = True
+            if self.hot_ts is None:
+                self.hot_ts = now
+            self.last_raise_ts, self.last_step_ts = now, None
+            self.rise_ts = self.rise_ts or now
+            return want, "raise", 0, want
+
+        if over > 0:
+            self.pred_raised = False
         if pred > 0:
             self.hot_ts, self.last_step_ts = now, None
             caught_up = cur is None or fans_now is None or fans_now >= cur - q
@@ -351,6 +372,7 @@ class FloorController:
             nxt = max(cur - s["step_down_pct"], floor_want)
             if nxt >= cur:
                 return cur, "steady", 0, cur          # on the approach line already
+            self.pred_raised = False
             if nxt <= noop:
                 self.hot_ts = None
                 return lo, "ramp", 0, lo              # iLO takes it from here
@@ -566,7 +588,10 @@ def run_forever(ilo) -> None:
             if curve_mode:
                 rate = trend.add(now, temp)
                 ahead = predict(temp, rate, s)
-                want = curve_pct(ahead, s["thresholds"])
+                # The look-ahead may lift the curve by at most max_step_pct: a
+                # request spike (87 C rising 6 C/s) read as 98 C sent the fans to 100%.
+                want = min(curve_pct(ahead, s["thresholds"]),
+                           curve_pct(temp, s["thresholds"]) + s["max_step_pct"])
                 desired, phase, countdown, target = ctl.decide_curve(
                     want, now, s, rising=rate >= RISING_C_PER_S and want > 0,
                     busy=busy, idle=idle, baseline=baseline)
@@ -586,7 +611,7 @@ def run_forever(ilo) -> None:
             writer.request(desired, ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None)
 
         if phase != last_phase and last_phase not in (None, "starting"):
-            if phase == "hold":
+            if phase == "hold" and last_phase in ("raise", "approach", "emergency", "failsafe"):
                 _log(f"Room again ({reason}): holding {ctl.floor}% for {s['hold_sec']:.0f}s, then stepping down.")
             elif phase == "steady" and last_phase == "raise":
                 _log(f"Holding {ctl.floor}%: {reason}.")
