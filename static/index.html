@@ -171,11 +171,11 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
     <div class="card">
       <h2>GPU fan control (iLO)</h2>
       <div class="chips" id="modeChips" role="group" aria-label="Control mode">
-        <span class="chip" data-mode="targets">Targets</span><span class="chip" data-mode="curve">Curve</span>
+        <span class="chip" data-mode="curve">Curve</span><span class="chip" data-mode="targets">Targets</span>
         <span class="muted" style="font-size:12px" id="modeHelp"></span>
       </div>
-      <div id="targetsBox">
       <div class="chips" id="presets"></div>
+      <div id="targetsBox">
       <div class="settings" id="targets" style="grid-template-columns:minmax(0,1fr)"></div>
       <p class="help">fan-bridge keeps the hottest junction and the hottest HBM at or under their targets with the least fan it can. Under target, iLO runs the fans on its own. Over it, the minimum goes up a step at a time, starting from what the fans already run. Under a long load it settles on one speed. Once there's room again it holds, steps down, and hands back to iLO. MI50: junction throttles around 100–105 °C (212–221 °F), HBM is rated to about 95 °C (203 °F). A card's own limit always caps the target 5 °C under it.</p>
       </div>
@@ -199,7 +199,7 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
     <div class="chart-wrap"><svg id="curve" viewBox="0 0 720 280" style="touch-action:none"></svg><div class="tip" id="curveTip"></div></div>
     <div class="curve-pts" id="curvePts"></div>
     <div class="field" style="max-width:320px"><span>HBM counts as hotter by</span><span class="unit" data-u="°"><input type="number" step="any" id="memOffset"></span></div>
-    <p class="help">X axis is the control temperature: the hottest of junction and HBM + offset, across both GPUs. Below the first point iLO runs the fans on its own. The fan minimum only has an effect above what iLO is already doing (grey band), so control is taken only above it and handed back as soon as stepping down would drop into it. Coming down uses the same hold, pace and handoff as target mode (Behaviour → Coming down). Presets don't store the curve.</p>
+    <p class="help">X axis is the control temperature: the hottest of junction and HBM + offset, across both GPUs. Below the first point iLO runs the fans on its own. The fan minimum only has an effect above what iLO is already doing (grey band), so control is taken only above it and handed back as soon as stepping down would drop into it. Coming down uses the same hold, pace and handoff as target mode (Behaviour → Coming down). Presets store the curve too.</p>
     <div style="margin-top:8px"><button id="resetCurve">Reset curve</button></div>
   </div>
 
@@ -379,6 +379,7 @@ async function presetAction(action, name, msg) {
   catch (e) { toast(e.message); }
 }
 function renderPresets() {
+  if (dragging !== null) return;
   const box = $('presets');
   const chips = (S.preset_list || []).map(p => `<span class="chip ${S.active_preset === p.name ? 'on' : ''}" data-p="${esc(p.name)}">${esc(p.name)}${p.builtin ? '' : '<span class="x" data-del="' + esc(p.name) + '" title="Delete">×</span>'}</span>`).join('');
   const custom = S.active_preset ? '' : '<span class="chip on" style="cursor:default">Custom</span>';
@@ -389,7 +390,7 @@ $('presets').addEventListener('click', e => {
   const del = e.target.dataset.del;
   if (del) { e.stopPropagation(); if (confirm(`Delete preset "${del}"?`)) presetAction('delete', del, 'Deleted'); return; }
   if (e.target.id === 'savePreset') {
-    const name = prompt('Name for this preset (targets, busy minimum, look-ahead, step-down timing):', S.active_preset && !(S.preset_list.find(p => p.name === S.active_preset) || {}).builtin ? S.active_preset : '');
+    const name = prompt('Name for this preset (curve, targets, busy minimum, look-ahead, step-down timing):', S.active_preset && !(S.preset_list.find(p => p.name === S.active_preset) || {}).builtin ? S.active_preset : '');
     if (name) presetAction('save', name, `Saved "${name}"`);
     return;
   }
@@ -466,7 +467,7 @@ function renderStatus() {
 function renderMode() {
   const m = S.control_mode || 'targets';
   document.querySelectorAll('#modeChips [data-mode]').forEach(c => { c.classList.toggle('on', c.dataset.mode === m); c.setAttribute('aria-pressed', c.dataset.mode === m); });
-  $('modeHelp').textContent = m === 'curve' ? 'Fan minimum straight from the curve below.' : 'Hold the targets with the least fan.';
+  $('modeHelp').textContent = m === 'curve' ? 'Fan minimum straight from the curve below.' : 'Experimental: hold the targets with the least fan.';
   $('targetsBox').style.display = m === 'curve' ? 'none' : '';
   $('curveCard').style.display = m === 'curve' ? '' : 'none';
   if (document.activeElement !== $('memOffset')) { $('memOffset').value = Math.round(dT(S.mem_offset_c || 0) * 10) / 10; $('memOffset').parentNode.dataset.u = U(); }

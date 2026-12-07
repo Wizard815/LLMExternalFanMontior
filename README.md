@@ -19,24 +19,24 @@ driven from the drive temperatures, in a 3D-printed hinged hanger. See
 - **1 s polling straight from sysfs** (`/sys/class/drm/card*/device/hwmon`):
   edge, junction and HBM temperature, power and busy %. `rocm-smi` is the
   fallback.
-- **Targets, not a curve.** fan-bridge holds the hottest junction and the
+- **Curve (default):** the fan minimum comes straight from a 6-point curve
+  on the hottest of junction and HBM + `mem_offset_c`. Up is at once; coming
+  down uses the hold, pace and handoff below. A curve you saved earlier is
+  kept. *GPU fan control → Targets* switches to the experimental target mode
+  described next. Presets store the curve and the targets.
+- **Targets (experimental, `control_mode: "targets"`):** fan-bridge holds the hottest junction and the
   hottest HBM at or under their targets (85 °C each by default) with the
   least fan it can. MI50 junction throttles around 100-105 °C and HBM2 is
   rated to about 95 °C, so 85 °C still leaves 10+ °C. Under target, iLO runs
   the fans alone. A card's own limit (`temp*_crit`) always caps a target
   5 °C under it.
-- **Or a curve (optional):** *GPU fan control → Curve* (`control_mode:
-  "curve"`) sets the fan minimum straight from a 6-point curve on the hottest
-  of junction and HBM + `mem_offset_c`, the way fan-bridge used to. Up is at
-  once; coming down uses the same hold, pace and handoff as target mode. A
-  curve you saved before the overhaul is kept.
-- **Smooth takeover:** over target (or heading there fast, `predict_sec`),
+- **Smooth takeover (targets):** over target (or heading there fast, `predict_sec`),
   the minimum goes up `raise_pct_per_c` per degree over, at most every
   `raise_every_sec`. The first raise starts from what the fans are actually
   running, so it never lands under iLO's own speed and does nothing. If the
   temperature is already falling after a raise, it waits instead of adding
   more. `emergency_over_c` over a target: 100 % at once.
-- **Settles instead of hunting:** within `deadband_c` under target the speed
+- **Settles instead of hunting (targets):** within `deadband_c` under target the speed
   stays put, so a long load ends up on one speed. Under bursty work (a chat,
   an agent loop) a speed that proved too low is remembered for
   `remember_sec` after the work stops, so it doesn't saw between two speeds.
@@ -135,7 +135,7 @@ re-reads it every cycle. Main keys:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `control_mode` | `targets` | `targets` or `curve` |
+| `control_mode` | `curve` | `curve` or `targets` (experimental) |
 | `thresholds` / `mem_offset_c` | 6-point curve / 11 | curve mode: `[temp_c, fan_pct]` points, and how much hotter HBM counts |
 | `target_c` / `hbm_target_c` | 85 / 85 | hottest junction / HBM is held at or under this (°C) |
 | `deadband_c` | 5 | this far under target before stepping down |
@@ -158,9 +158,10 @@ re-reads it every cycle. Main keys:
 | `perf_idle_sec` | 600 | idle time before `auto` |
 | `perf_busy_pct` / `perf_power_w` | 20 / 80 | what counts as "in use" |
 
-From older versions, `load_floor_pct` (now `busy_floor_pct`) and presets
-saved with a curve are dropped on first load. The curve and `mem_offset_c`
-are kept for curve mode.
+From older versions, `load_floor_pct` is dropped on first load (its job is
+now `busy_floor_pct`, off by default: the old 40 % load minimum was what spun
+the fans up on every burst). The curve, `mem_offset_c` and saved presets are
+kept.
 
 API: `GET /api/state`, `GET /api/history?since=<ts>`,
 `POST /api/settings` (any subset of the keys above, JSON),

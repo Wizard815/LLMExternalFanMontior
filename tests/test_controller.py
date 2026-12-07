@@ -139,7 +139,8 @@ def test_old_curve_settings_migrate():
     config._cache["mtime"] = None
     s = config.load()
     assert "load_floor_pct" not in s and len(s["thresholds"]) == 6     # the curve is kept (cleaned) for curve mode
-    assert s["target_c"] == config.DEFAULT_TARGET_C and s["hold_sec"] == 30 and s["presets"] == {}
+    assert s["target_c"] == config.DEFAULT_TARGET_C and s["hold_sec"] == 30
+    assert s["presets"]["Old"]["thresholds"] == s["thresholds"] and s["presets"]["Old"]["busy_floor_pct"] == 0   # old preset loads
 
 
 def test_presets_roundtrip():
@@ -226,5 +227,5 @@ def test_curve_temp_and_saved_curve_kept():
         json.dump({"thresholds": [[55, 10], [65, 20], [75, 30], [85, 50], [92, 80], [97, 100]], "mem_offset_c": 9}, f)
     config._cache["mtime"] = None
     s = config.load()
-    assert s["thresholds"][0] == [55, 10] and s["mem_offset_c"] == 9 and s["control_mode"] == "targets"
-    assert config.save({"control_mode": "CURVE"})["control_mode"] == "curve"
+    assert s["thresholds"][0] == [55, 10] and s["mem_offset_c"] == 9 and s["control_mode"] == "curve"
+    assert config.save({"control_mode": "Targets"})["control_mode"] == "targets"

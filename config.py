@@ -41,24 +41,28 @@ CRIT_MARGIN_C = 5
 DEFAULT_JBOD_CURVE = [[30, 25], [35, 30], [38, 40], [41, 55], [45, 80], [48, 100]]
 
 # A preset is a named fan profile: these keys, applied together.
-PRESET_KEYS = ("target_c", "hbm_target_c", "deadband_c", "busy_floor_pct",
+PRESET_KEYS = ("thresholds", "target_c", "hbm_target_c", "deadband_c", "busy_floor_pct",
                "predict_sec", "hold_sec", "step_down_pct", "step_down_sec")
 
 # Built-ins (always available, can't be overwritten or deleted).
 BUILTIN_PRESETS = {
     "Quiet": {
+        "thresholds": [[66, 15], [75, 22], [82, 30], [88, 45], [93, 65], [98, 100]],
         "target_c": 90, "hbm_target_c": 88, "deadband_c": 6, "busy_floor_pct": 0,
         "predict_sec": 2, "hold_sec": 30, "step_down_pct": 5, "step_down_sec": 15,
     },
     "Balanced": {
+        "thresholds": DEFAULT_CURVE,
         "target_c": DEFAULT_TARGET_C, "hbm_target_c": DEFAULT_HBM_TARGET_C, "deadband_c": 5, "busy_floor_pct": 0,
         "predict_sec": 3, "hold_sec": 45, "step_down_pct": 5, "step_down_sec": 20,
     },
     "Performance": {
+        "thresholds": [[55, 20], [65, 30], [72, 40], [80, 55], [87, 75], [93, 100]],
         "target_c": 78, "hbm_target_c": 80, "deadband_c": 5, "busy_floor_pct": 30,
         "predict_sec": 4, "hold_sec": 90, "step_down_pct": 5, "step_down_sec": 20,
     },
     "Max cooling": {
+        "thresholds": [[45, 40], [55, 50], [65, 60], [75, 75], [83, 90], [88, 100]],
         "target_c": 70, "hbm_target_c": 72, "deadband_c": 4, "busy_floor_pct": 60,
         "predict_sec": 5, "hold_sec": 180, "step_down_pct": 5, "step_down_sec": 30,
     },
@@ -67,7 +71,7 @@ BUILTIN_PRESETS = {
 DEFAULTS = {
     # "targets": hold the GPUs at target_c / hbm_target_c with the least fan.
     # "curve": fan minimum from the curve (thresholds), as before.
-    "control_mode": "targets",
+    "control_mode": "curve",
     "thresholds": DEFAULT_CURVE,
     "mem_offset_c": 11,          # curve mode: HBM counts as this much hotter
 
@@ -317,9 +321,12 @@ def _normalize(data: dict) -> dict:
 
 
 def _clean_preset(p: dict) -> dict:
-    if "target_c" not in p:
-        raise KeyError("old curve preset")
-    return {k: _coerce(k, p.get(k, DEFAULTS[k])) for k in PRESET_KEYS}
+    """Missing keys take the defaults, so presets saved by older versions
+    (curve only, or targets only) still load."""
+    out = {"thresholds": clean_curve(p.get("thresholds", DEFAULT_CURVE))}
+    for k in PRESET_KEYS[1:]:
+        out[k] = _coerce(k, p.get(k, DEFAULTS[k]))
+    return out
 
 
 def all_presets(settings: dict) -> dict:
