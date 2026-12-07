@@ -22,6 +22,11 @@ LOG_PREFIX = "[fan-bridge]"
 
 def log(msg: str) -> None:
     print(f"{LOG_PREFIX} {msg}", flush=True)
+    try:
+        import evidence
+        evidence.event(msg)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------

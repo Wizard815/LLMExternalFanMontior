@@ -1,6 +1,6 @@
 """Thermal guard: an optional last line of defence behind the fan curve.
 
-When any GPU's junction temperature reaches guard_limit_c, the guard restarts
+When any GPU's junction reaches guard_limit_c (or HBM reaches guard_memory_c), the guard restarts
 (or stops) the containers listed in guard_containers, so a runaway inference
 job is cut off even if the fans cannot keep up. It is meant for engines that
 can be started again on demand (e.g. Argos sidecars: a restart kills the
@@ -40,10 +40,18 @@ def clean_names(value) -> list:
     return out[:16]
 
 
-def hot_cards(gpus: list, limit: float) -> list:
-    """[(card, junction_c)] for every GPU at or above the limit."""
-    return [(g.get("card") or g.get("name") or "?", g["junction_c"]) for g in gpus
-            if g.get("junction_c") is not None and g["junction_c"] >= limit]
+def hot_cards(gpus: list, limit: float, mem_limit=None) -> list:
+    """[(card, temp_c)] for every GPU whose junction is at or above limit, or
+    whose HBM is at or above mem_limit (None: junction only)."""
+    out = []
+    for g in gpus:
+        name = g.get("card") or g.get("name") or "?"
+        j, m = g.get("junction_c"), g.get("memory_c")
+        if j is not None and j >= limit:
+            out.append((name, j))
+        elif mem_limit is not None and m is not None and m >= mem_limit:
+            out.append((name, m))
+    return out
 
 
 def _docker(method: str, path: str, timeout: float = 30):
@@ -87,7 +95,7 @@ class Guard:
         if not s.get("guard_enabled"):
             self.armed = True
             return
-        hot = hot_cards(gpus, s["guard_limit_c"])
+        hot = hot_cards(gpus, s["guard_limit_c"], s.get("guard_memory_c"))
         if not hot:
             self.armed = True
             return
@@ -115,7 +123,7 @@ class Guard:
                 except urllib.error.HTTPError as e:
                     if e.code != 404:          # 404: no such container, skip it
                         raise
-            self.last_result = (f"{cards} >= {s['guard_limit_c']:.0f}C: {action} "
+            self.last_result = (f"{cards} (limits {s['guard_limit_c']:.0f}C junction / {s.get('guard_memory_c') or '-'}C HBM): {action} "
                                 f"{', '.join(done) if done else 'nothing (none of ' + ', '.join(names) + ' running)'}")
         except (urllib.error.URLError, OSError, ValueError) as e:
             self.last_result = f"{cards}: {action} failed: {e}"[:300]

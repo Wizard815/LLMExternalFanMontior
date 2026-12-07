@@ -63,8 +63,9 @@ def forget() -> None:
 
 def _held() -> set:
     """Dirs power.py holds at "manual" for a clock limit: left alone until it lifts it."""
+    import heat
     import power  # imported here: power imports perf
-    held = power.held_cards()
+    held = power.held_cards() | heat.held_cards()
     return {name for name, path in _perf_files().items() if power._pci(os.path.dirname(path)) in held} if held else set()
 
 

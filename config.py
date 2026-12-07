@@ -165,6 +165,25 @@ DEFAULTS = {
     "guard_cooldown_sec": 60,
     "guard_action": "restart",   # "restart" or "stop"
     "guard_containers": [],      # container names, e.g. ["quartz", "llaminar", "maya"]
+    "guard_memory_c": 93,        # HBM limit for the guard (MI50 HBM crit is 94)
+
+    # Heat ease (heat.py): unpin clocks, then drop the HBM overclock, on a card
+    # the fans cannot keep cool; put back after heat_relax_sec cool under load.
+    "heat_enabled": True,
+    "heat_junction_c": 97,
+    "heat_memory_c": 90,
+    "heat_hard_junction_c": 102,
+    "heat_hard_memory_c": 92,
+    "heat_after_sec": 8,
+    "heat_relax_junction_c": 88,
+    "heat_relax_memory_c": 84,
+    "heat_relax_sec": 120,
+
+    # Evidence (evidence.py): sensor/fan/Argos snapshots and the event log on
+    # /data, fsynced, so they survive a crash or reboot.
+    "evidence_enabled": True,
+    "evidence_sec": 2,
+    "evidence_keep_days": 30,
 
     "paused": False,
     "temp_unit": "F",            # dashboard display only; everything inside stays Celsius
@@ -226,6 +245,19 @@ SCHEMA = {
     "guard_enabled": (bool, None, None),
     "guard_limit_c": (float, 60, 110),
     "guard_cooldown_sec": (float, 10, 3600),
+    "guard_memory_c": (float, 60, 110),
+    "heat_enabled": (bool, None, None),
+    "heat_junction_c": (float, 70, 110),
+    "heat_memory_c": (float, 60, 100),
+    "heat_hard_junction_c": (float, 70, 110),
+    "heat_hard_memory_c": (float, 60, 100),
+    "heat_after_sec": (float, 1, 120),
+    "heat_relax_junction_c": (float, 50, 105),
+    "heat_relax_memory_c": (float, 50, 100),
+    "heat_relax_sec": (float, 10, 3600),
+    "evidence_enabled": (bool, None, None),
+    "evidence_sec": (float, 0.5, 60),
+    "evidence_keep_days": (int, 1, 365),
     "paused": (bool, None, None),
     "temp_unit": (str, ("F", "C"), None),
     "jbod_enabled": (bool, None, None),

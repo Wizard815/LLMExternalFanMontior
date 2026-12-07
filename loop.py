@@ -47,6 +47,9 @@ import time
 
 import config
 import guard as thermal_guard
+import evidence
+import heat
+import power
 import ilo_fan
 import jbod
 import mclk
@@ -490,6 +493,8 @@ def run_forever(ilo) -> None:
     trend = Trend()
     perf_ctl = perf.PerfController()
     tguard = thermal_guard.Guard()
+    heat_ctl = heat.HeatEase()
+    heat_state = {}
     writer = IloWriter(ilo)
     threading.Thread(target=_supervise, args=(writer.run,), daemon=True, name="ilo-writer").start()
     no_temps = 0
@@ -609,6 +614,13 @@ def run_forever(ilo) -> None:
             except Exception as e:
                 _log(f"Thermal guard error: {e}")
             _set(**tguard.state(s))
+            try:
+                # "Fans uncapped": the cap has released (or there is none), so more fan has been tried.
+                uncapped = fan_cap.hot_ts is not None or (s.get("fan_cap_pct") or 100) >= 100
+                heat_state = heat_ctl.update(gpus, s, now, uncapped, busy, _log)
+            except Exception as e:
+                _log(f"Heat ease error: {e}")
+            _set(**heat_state)
             if curve_mode:
                 rate = trend.add(now, temp)
                 ahead = predict(temp, rate, s)
@@ -646,6 +658,19 @@ def run_forever(ilo) -> None:
             elif phase == "emergency":
                 _log(f"Emergency: {reason}. Fans to 100%.")
         last_phase = phase
+
+        if s.get("evidence_enabled"):
+            try:
+                if now - evidence._last_sample >= s["evidence_sec"]:
+                    with _lock:
+                        ilo_fans = [{"name": f.get("name"), "pct": f.get("pct")} for f in state["ilo"].get("fans", [])]
+                    evidence.sample(now, gpus, power.cards(), heat_state.get("heat"), {
+                        "control_c": round(temp, 1) if temp is not None else None,
+                        "floor": ctl.floor, "pending": pending, "want": desired, "phase": phase,
+                        "cap_lifted": fan_cap.hot_ts is not None, "ilo": ilo_fans,
+                        "reason": reason}, argos, s["evidence_sec"])
+            except Exception as e:
+                _log(f"Evidence sample error: {e}")
 
         with _lock:
             if now - last_hist_ts >= 1:

@@ -96,6 +96,8 @@ def read_card(dev):
         "power_w": _num(os.path.join(hw, "power1_average"), 1e6) or _num(os.path.join(hw, "power1_input"), 1e6),
         "sclk_levels_mhz": [m for _, m, _ in dpm],
         "sclk_mhz": next((m for _, m, a in dpm if a), None),
+        "mclk_mhz": next((m for _, m, a in parse_dpm(_read(os.path.join(dev, "pp_dpm_mclk"))) if a), None),
+        "vram_used_mib": (lambda v: int(v) >> 20 if v and v.isdigit() else None)(_read(os.path.join(dev, "mem_info_vram_used"))),
         "perf_level": perf_level,
         "sclk_limited": pci in limits or perf_level == "manual",
         "sclk_limit_mhz": limits.get(pci),
