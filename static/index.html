@@ -314,8 +314,8 @@ const FIELDS = [
   ['Thermal guard (optional)', 'Last line behind the fans: at this junction temperature it restarts (or stops) the listed containers once per overheat, e.g. quartz, llaminar, maya. Needs the restart-only fan-bridge-docker-proxy; without it, it only logs what it would do.', [
     ['guard_enabled', 'Enabled', 'bool'], ['guard_limit_c', 'Trip at junction', 'temp'], ['guard_cooldown_sec', 'At most every', 's'],
     ['guard_action', 'Action', 'select:restart,stop'], ['guard_containers', 'Containers', 'text']]],
-  ['Argos (optional)', 'Address of Argos (or llama-swap), e.g. http://argos:8080 on the same Docker network. Models: comma list of name fragments that run on these MI50s (empty = every model, including ones on other cards or GPU nodes). An API key goes in the ARGOS_API_KEY env var.', [
-    ['argos_url', 'Address', 'text'], ['argos_models', 'Models on these GPUs', 'text'], ['argos_poll_sec', 'Check every', 's']]],
+  ['Argos (optional)', 'Address of Argos (or llama-swap), e.g. http://argos:8080 on the same Docker network. Argos cards: which of Argos’s pool cards are these MI50s, as "0=card1, 1=card2" (Argos id = this server’s card) or "0,1"; empty = every card on this machine. Models: only used when Argos’s VRAM pool is off, a comma list of name fragments. A key with scheduler access "read" goes in the ARGOS_API_KEY env var.', [
+    ['argos_url', 'Address', 'text'], ['argos_cards', 'Argos cards = MI50s', 'text'], ['argos_models', 'Models (no pool)', 'text'], ['argos_poll_sec', 'Check every', 's']]],
   ['GPU perf on demand', 'Locks clocks high while the GPUs are in use, back to auto after the idle time. Needs the writable sysfs mounts.', [
     ['perf_control', 'Enabled', 'bool'], ['perf_idle_sec', 'Idle before auto', 's'], ['perf_busy_pct', 'Active: busy ≥', '%'], ['perf_power_w', 'or power ≥', 'W']]],
   ['JBOD fans (ESP32)', 'ESP32 address: use its IP (containers usually can\'t resolve .local). Drives: comma list of Unraid names (disk3), devices (sdf) or serial fragments. Empty = auto. Source "unraid" reads disks.ini; "smartctl" needs a privileged container.', [
@@ -452,6 +452,7 @@ function renderStatus() {
       <div class="bar t ${tgt != null ? tempClass(v, tgt, tgt + em) : tempClass(v, 90, 100)}" style="position:relative"><i style="width:${v == null ? 0 : pos(v, max)}%"></i>${tgt != null ? `<b title="target" style="position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--text);left:${pos(tgt, max)}%"></b>` : ''}</div>`;
     return `<div class="card"><div class="gpu-head"><b>${esc(g.card)}</b><span class="tag">${loaded ? 'under load' : 'no load'}${g.pci ? ' · ' + esc(g.pci) : ''}</span></div>
       ${t('Junction', g.junction_c, jT, 110, g.junction_crit_c)}${t('HBM', g.memory_c, mT, 100, g.memory_crit_c)}${t('Edge', g.edge_c, null, 105, null)}
+      ${(((st.argos || {}).per_card || {})[g.card] || []).map(m => `<div class="row"><span class="k">Argos</span><span>${esc(m.model)} <span class="tag">${esc(m.state === 'starting' ? 'loading' : m.busy ? 'answering' + (m.apps.length ? ' for ' + m.apps.join(', ') : '') : m.state)}</span></span></div>`).join('')}
       <div class="row"><span class="k">Power</span><span>${fmt(g.power_w)} W</span></div>
       <div class="row"><span class="k">Busy</span><span>${fmt(g.busy_pct)} %</span></div>
       <div class="row"><span class="k">Memory clock (now / top)</span><span>${fmt(g.mclk_mhz)} / ${fmt(g.mclk_top_mhz)} MHz</span></div></div>`;
@@ -479,11 +480,14 @@ function renderArgos(a) {
   tag.textContent = a.ok ? (a.busy ? 'busy' : a.idle ? 'nothing loaded' : 'loaded, waiting') : 'unreachable';
   if (!a.ok) { body.className = 'err'; body.textContent = `Can't read Argos: ${a.error || '?'}. Using the GPUs' own load readings meanwhile.`; return; }
   body.className = '';
-  const rows = (a.models || []).map(m => `<div class="row"><span>${esc(m.model)}</span><span class="tag">${esc(m.state === 'starting' ? 'loading' : m.state)}${(a.inflight_models || []).includes(m.model) ? ' · answering' : ''}</span></div>`).join('');
+  const rows = (a.models || []).map(m => `<div class="row"><span>${esc(m.model)}${m.cards && m.cards.length ? ` <span class="muted">card ${esc(m.cards.join(', '))}</span>` : ''}</span><span class="tag">${esc(m.state === 'starting' ? 'loading' : m.state)}${(a.inflight_models || []).includes(m.model) ? ' · answering' + (m.apps && m.apps.length ? ' for ' + esc(m.apps.join(', ')) : '') : ''}</span></div>`).join('');
   const what = a.busy ? 'Work on: the fans won\'t step down mid-answer' + (S.busy_floor_pct ? ` and stay at ${S.busy_floor_pct}% or more` : '') + '.'
     : a.idle ? 'Nothing loaded: the fans come down quickly.' : 'Loaded, no requests: normal step-down.';
   body.innerHTML = (rows || '<div class="muted">No model loaded' + (S.argos_models ? ' that matches "' + esc(S.argos_models) + '"' : '') + '.</div>') +
-    `<div class="sub">${a.inflight || 0} request${a.inflight === 1 ? '' : 's'} in flight${a.has_inflight_api === false ? ' (this server has no /api/inflight: only loading counts)' : ''} · ${what}</div>`;
+    `<div class="sub">${a.inflight || 0} request${a.inflight === 1 ? '' : 's'} in flight${a.apps && a.apps.length ? ' (' + esc(a.apps.join(', ')) + ')' : ''}` +
+    `${a.loading && a.loading.length ? ' · loading ' + esc(a.loading.join(', ')) : ''}${a.queued ? ' · ' + a.queued + ' waiting for a model' : ''}` +
+    `${a.has_inflight_api === false ? ' (this server has no /api/inflight: only loading counts)' : ''} · ${what}` +
+    `${a.source === 'running' ? '<br><span class="muted">Older Argos: no /api/schedule/status, so no per-card view.</span>' : ''}</div>`;
 }
 
 // ---------- time-series charts (one y-axis each) ----------

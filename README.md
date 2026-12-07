@@ -148,7 +148,7 @@ re-reads it every cycle. Main keys:
 | `remember_sec` | 60 | how long a speed that proved too low is kept after work stops |
 | `load_power_w` / `load_busy_pct` | 100 / 50 | what counts as busy, per GPU |
 | `busy_floor_pct` | 0 | minimum while busy, to spin up before the heat (0 = off) |
-| `argos_url` / `argos_models` / `argos_poll_sec` | "" / "" / 2 | see [Argos](#argos-optional) |
+| `argos_url` / `argos_cards` / `argos_models` / `argos_poll_sec` | "" / "" / "" / 2 | see [Argos](#argos-optional) |
 | `ilo_baseline_pct` | 0 | what iLO runs on its own (0 = learn it) |
 | `min_fan_pct` | 0 | idle minimum (0 = iLO fully in control) |
 | `quantize_pct` | 5 | round targets up to this step |
@@ -178,28 +178,44 @@ GPU power and busy % only move once work has started. Argos knows earlier
 and more clearly. Set *Behaviour → Argos → Address* (`argos_url`), for
 example `http://argos:8080` when both containers share a Docker network, or
 `http://<unraid-ip>:8081` from outside it. If Argos has API keys, put one in
-`ARGOS_API_KEY` in `docker-compose.yml`.
+`ARGOS_API_KEY`: scheduler access `read` (the default) is enough.
 
-Every `argos_poll_sec` fan-bridge reads `GET /running` and `GET /api/inflight`:
+Every `argos_poll_sec` fan-bridge reads `GET /api/schedule/status`: what is
+loaded or loading on which card, which app is using each model, every
+request in flight, models loading and requests queued for one. Only models
+on these MI50s count:
 
-- **A request in flight, or a model loading:** busy. The fans don't step
-  down mid-answer, and `busy_floor_pct` (if set) spins them up before the
-  heat arrives.
-- **Loaded, nothing in flight:** normal step-down.
-- **Nothing loaded:** idle. Hold is skipped and the fans come down every
-  `idle_step_down_sec`.
+- **A request running (or held), a model loading, or requests queued for
+  one:** busy. The fans don't step down mid-answer, and `busy_floor_pct`
+  (if set) spins them up before the heat arrives.
+- **Loaded, nothing running:** normal step-down.
+- **Nothing loaded on these cards:** idle. Hold is skipped and the fans come
+  down every `idle_step_down_sec`.
+
+The dashboard shows, on each GPU, what Argos has on it and for which app.
+
+Which models count:
+
+- **VRAM pool on** (Argos lists each model's cards): `argos_cards` says which
+  Argos cards are these MI50s, as `0=card1, 1=card2` (Argos card id = this
+  server's sysfs card, for the per-GPU view) or just `0,1`. Empty: every card
+  on this machine. Cards on a GPU node (`pc2:0`) never count.
+- **Pool off:** `argos_models`, a comma list of model-name fragments (empty =
+  every model).
 
 What goes wrong:
 
-- **Models on other cards count too** unless you list the ones that run on
-  these MI50s in *Models on these GPUs* (`argos_models`, comma list of name
-  fragments). A model on the P4 or a GPU node would otherwise keep the fans
-  "busy".
-- **Argos unreachable or 401:** the dashboard says so, and the loop falls back
-  to the GPUs' own power and busy % as if Argos were off. Facts older than
-  15 s are ignored.
-- **llama-swap** has `/running` but no `/api/inflight`, so only loading and
-  unloading count there.
+- **The wrong cards count.** Argos numbers cards its own way (the order its
+  telemetry lists them); with the P4 in the box, check *Argos → Schedule*
+  which id each MI50 has and set `argos_cards`. Leaving it empty counts the
+  P4's models too, which keeps the fans "busy".
+- **403:** the key has scheduler access `none`; set it to `read`.
+- **Argos unreachable, or its engine down:** the dashboard says so, and the
+  loop falls back to the GPUs' own power and busy %. Facts older than 15 s
+  are ignored.
+- **Older Argos or llama-swap** (no `/api/schedule/status`): `GET /running`
+  and `GET /api/inflight` are used instead, with `argos_models` only and no
+  per-GPU view.
 - **LiteLLM** can't help: it routes requests but doesn't load models or know
   which GPU they run on. Point fan-bridge at Argos behind it.
 

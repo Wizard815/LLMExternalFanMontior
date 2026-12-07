@@ -128,6 +128,10 @@ DEFAULTS = {
     # list of model-name fragments that run on these GPUs (empty = all).
     "argos_url": "",
     "argos_models": "",
+    # Which of Argos's pool cards are these MI50s: "0=card1, 1=card2" (Argos id
+    # = this container's sysfs card), or just "0,1". Empty = every card on
+    # this machine. Only used when Argos's VRAM pool is on.
+    "argos_cards": "",
     "argos_poll_sec": 2,
 
     "poll_sec": 0.5,             # sysfs reads take ~1 ms, so this is cheap
@@ -183,6 +187,7 @@ SCHEMA = {
     "busy_floor_pct": (int, 0, 100),
     "argos_url": (str, None, 200),
     "argos_models": (str, None, 500),
+    "argos_cards": (str, None, 200),
     "argos_poll_sec": (float, 1, 60),
     "load_power_w": (float, 0, 400),
     "load_busy_pct": (float, 0, 100),

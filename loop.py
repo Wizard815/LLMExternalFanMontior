@@ -187,9 +187,12 @@ def activity(loaded: list, argos: dict) -> tuple:
     if loaded:
         why.append("load on " + ", ".join(loaded))
     if argos.get("inflight"):
-        why.append(f"{argos['inflight']} request{'s' if argos['inflight'] != 1 else ''} in flight")
+        why.append(f"{argos['inflight']} request{'s' if argos['inflight'] != 1 else ''} in flight"
+                   + (f" ({', '.join(argos['apps'])})" if argos.get("apps") else ""))
     if argos.get("loading"):
         why.append("loading " + ", ".join(argos["loading"]))
+    if argos.get("queued"):
+        why.append(f"{argos['queued']} waiting for a model")
     busy = bool(why)
     idle = bool(argos) and argos.get("idle") and not loaded
     if idle:
