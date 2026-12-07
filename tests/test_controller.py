@@ -280,10 +280,18 @@ def test_request_spikes_under_target_do_not_ratchet_the_fans():
 
 
 def test_cap_holds_the_minimum_until_it_gets_too_hot():
-    s = {"max_fan_pct": 40, "max_fan_release_c": 98}
+    s = {"fan_cap_pct": 40, "fan_cap_release_c": 98}
     assert loop.apply_cap(61, "raise", 92, s) == 40
     assert loop.apply_cap(30, "raise", 92, s) == 30
     assert loop.apply_cap(100, "emergency", 92, s) == 100
     assert loop.apply_cap(60, "failsafe", None, s) == 60
     assert loop.apply_cap(70, "raise", 98, s) == 70
-    assert loop.apply_cap(70, "raise", 92, {"max_fan_pct": 100}) == 70
+    assert loop.apply_cap(70, "raise", 92, {"fan_cap_pct": 100}) == 70
+
+
+def test_cap_survives_a_reload():
+    # "max_fan_pct" is an obsolete key that load() drops: the cap once vanished on restart.
+    config.save({"fan_cap_pct": 40, "fan_cap_release_c": 95})
+    config._cache["mtime"] = None
+    s = config.load()
+    assert s["fan_cap_pct"] == 40 and s["fan_cap_release_c"] == 95

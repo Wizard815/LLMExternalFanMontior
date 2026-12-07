@@ -151,11 +151,11 @@ def hottest(gpus: list, s: dict) -> dict:
 
 
 def apply_cap(desired, phase: str, temp, s: dict):
-    """Hold the asked-for minimum at max_fan_pct, except in an emergency, with
-    the sensors lost, or at/above max_fan_release_c."""
-    cap = s.get("max_fan_pct") or 100
+    """Hold the asked-for minimum at fan_cap_pct, except in an emergency, with
+    the sensors lost, or at/above fan_cap_release_c."""
+    cap = s.get("fan_cap_pct") or 100
     if (desired is None or cap >= 100 or desired <= cap or phase in ("emergency", "failsafe")
-            or temp is None or temp >= s.get("max_fan_release_c", 98)):
+            or temp is None or temp >= s.get("fan_cap_release_c", 98)):
         return desired
     return cap
 

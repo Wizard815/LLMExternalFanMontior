@@ -124,10 +124,10 @@ DEFAULTS = {
 
     "min_fan_pct": 0,
     # Highest minimum fan-bridge asks iLO for (100 = no cap). Above
-    # max_fan_release_c (control temperature), in an emergency or with the
+    # fan_cap_release_c (control temperature), in an emergency or with the
     # sensors lost the cap is lifted: a quiet box is not worth a cooked card.
-    "max_fan_pct": 100,
-    "max_fan_release_c": 98,
+    "fan_cap_pct": 100,
+    "fan_cap_release_c": 98,
     # What iLO runs the fans at on its own. 0 = learn it from the readback.
     "ilo_baseline_pct": 0,
     # Round the minimum UP to this many %, so the floor isn't re-PATCHed for
@@ -195,8 +195,8 @@ SCHEMA = {
     "approach_c": (float, 0, 40),
     "approach_pct": (int, 0, 100),
     "max_step_pct": (int, 5, 50),
-    "max_fan_pct": (int, 20, 100),
-    "max_fan_release_c": (float, 85, 105),
+    "fan_cap_pct": (int, 20, 100),
+    "fan_cap_release_c": (float, 85, 105),
     "raise_every_sec": (float, 1, 60),
     "raise_pct_per_c": (float, 0.5, 10),
     "idle_step_down_sec": (float, 1, 600),
