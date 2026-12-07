@@ -30,7 +30,7 @@ CURVE_POINTS = 6
 # of junction and HBM + mem_offset_c, the way fan-bridge worked before the
 # targets. Your saved curve is kept.
 DEFAULT_CURVE = [[60, 15], [70, 25], [78, 35], [84, 50], [90, 70], [96, 100]]
-CONTROL_MODES = ("targets", "curve")
+CONTROL_MODES = ("curve",)   # targets mode was removed; old settings fall back to curve
 
 DEFAULT_TARGET_C = 85
 DEFAULT_HBM_TARGET_C = 85
@@ -123,6 +123,11 @@ DEFAULTS = {
     "busy_floor_pct": 0,
 
     "min_fan_pct": 0,
+    # Highest minimum fan-bridge asks iLO for (100 = no cap). Above
+    # max_fan_release_c (control temperature), in an emergency or with the
+    # sensors lost the cap is lifted: a quiet box is not worth a cooked card.
+    "max_fan_pct": 100,
+    "max_fan_release_c": 98,
     # What iLO runs the fans at on its own. 0 = learn it from the readback.
     "ilo_baseline_pct": 0,
     # Round the minimum UP to this many %, so the floor isn't re-PATCHed for
@@ -190,6 +195,8 @@ SCHEMA = {
     "approach_c": (float, 0, 40),
     "approach_pct": (int, 0, 100),
     "max_step_pct": (int, 5, 50),
+    "max_fan_pct": (int, 20, 100),
+    "max_fan_release_c": (float, 85, 105),
     "raise_every_sec": (float, 1, 60),
     "raise_pct_per_c": (float, 0.5, 10),
     "idle_step_down_sec": (float, 1, 600),
@@ -240,10 +247,7 @@ GUARD_ACTIONS = ("restart", "stop")
 def _special(key, value):
     """guard_containers (list of names) and guard_action (choice)."""
     if key == "control_mode":
-        v = str(value).strip().lower()
-        if v not in CONTROL_MODES:
-            raise ValueError(f"control_mode must be one of {CONTROL_MODES}")
-        return v
+        return "curve"
     if key == "guard_containers":
         import guard
         return guard.clean_names(value)

@@ -170,15 +170,8 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
   <div class="grid g2 section">
     <div class="card">
       <h2>GPU fan control (iLO)</h2>
-      <div class="chips" id="modeChips" role="group" aria-label="Control mode">
-        <span class="chip" data-mode="curve">Curve</span><span class="chip" data-mode="targets">Targets</span>
-        <span class="muted" style="font-size:12px" id="modeHelp"></span>
-      </div>
       <div class="chips" id="presets"></div>
-      <div id="targetsBox">
-      <div class="settings" id="targets" style="grid-template-columns:minmax(0,1fr)"></div>
-      <p class="help">fan-bridge keeps the hottest junction and the hottest HBM at or under their targets with the least fan it can. Under target, iLO runs the fans on its own. Over it, the minimum goes up a step at a time, starting from what the fans already run. Under a long load it settles on one speed. Once there's room again it holds, steps down, and hands back to iLO. MI50: junction throttles around 100–105 °C (212–221 °F), HBM is rated to about 95 °C (203 °F). A card's own limit always caps the target 5 °C under it.</p>
-      </div>
+      <p class="help">Fan minimum straight from the curve below, from the hottest junction or HBM + offset. Under the first point iLO runs the fans on its own.</p>
     </div>
     <div class="card">
       <h2>Models (Argos) <span class="tag" id="argosTag" style="text-transform:none;letter-spacing:0;margin-left:4px">off</span></h2>
@@ -199,7 +192,7 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
     <div class="chart-wrap"><svg id="curve" viewBox="0 0 720 280" style="touch-action:none"></svg><div class="tip" id="curveTip"></div></div>
     <div class="curve-pts" id="curvePts"></div>
     <div class="field" style="max-width:320px"><span>HBM counts as hotter by</span><span class="unit" data-u="°"><input type="number" step="any" id="memOffset"></span></div>
-    <p class="help">X axis is the control temperature: the hottest of junction and HBM + offset, across both GPUs. Below the first point iLO runs the fans on its own. The fan minimum only has an effect above what iLO is already doing (grey band), so control is taken only above it and handed back as soon as stepping down would drop into it. Coming down uses the same hold, pace and handoff as target mode (Behaviour → Coming down). Presets store the curve too.</p>
+    <p class="help">X axis is the control temperature: the hottest of junction and HBM + offset, across both GPUs. Below the first point iLO runs the fans on its own. The fan minimum only has an effect above what iLO is already doing (grey band), so control is taken only above it and handed back as soon as stepping down would drop into it. Coming down holds, steps down and hands back to iLO (Behaviour → Coming down). Presets store the curve too.</p>
     <div style="margin-top:8px"><button id="resetCurve">Reset curve</button></div>
   </div>
 
@@ -358,7 +351,7 @@ function buildFields(root, groups) {
     saveSettings({[k]: v});
   });
 }
-function buildSettings() { buildFields($('settings'), FIELDS); buildFields($('targets'), TARGET_FIELDS); }
+function buildSettings() { buildFields($('settings'), FIELDS); }
 function fillSettings() {
   document.querySelectorAll('#settings [data-k], #targets [data-k]').forEach(el => {
     if (el === document.activeElement) return;
@@ -466,14 +459,9 @@ function renderStatus() {
 }
 
 function renderMode() {
-  const m = S.control_mode || 'targets';
-  document.querySelectorAll('#modeChips [data-mode]').forEach(c => { c.classList.toggle('on', c.dataset.mode === m); c.setAttribute('aria-pressed', c.dataset.mode === m); });
-  $('modeHelp').textContent = m === 'curve' ? 'Fan minimum straight from the curve below.' : 'Experimental: hold the targets with the least fan.';
-  $('targetsBox').style.display = m === 'curve' ? 'none' : '';
-  $('curveCard').style.display = m === 'curve' ? '' : 'none';
+  $('curveCard').style.display = '';
   if (document.activeElement !== $('memOffset')) { $('memOffset').value = Math.round(dT(S.mem_offset_c || 0) * 10) / 10; $('memOffset').parentNode.dataset.u = U(); }
 }
-$('modeChips').addEventListener('click', e => { const m = e.target.dataset.mode; if (m && m !== S.control_mode) saveSettings({control_mode: m}, m === 'curve' ? 'Curve mode' : 'Target mode'); });
 function renderArgos(a) {
   const tag = $('argosTag'), body = $('argosBody');
   if (!a.enabled) { tag.textContent = 'off'; return; }
@@ -725,7 +713,7 @@ async function tick() {
     const h = await api('/api/history?since=' + lastHistTs);
     if (h.history.length) { hist.push(...h.history); lastHistTs = hist[hist.length - 1][0]; }
     const cut = Date.now() / 1000 - 900; while (hist.length && hist[0][0] < cut) hist.shift();
-    fillSettings(); renderPresets(); renderStatus(); renderJbod(); renderCharts(); renderMode(); if (dragging === null && S.control_mode === 'curve') renderCurve();
+    fillSettings(); renderPresets(); renderStatus(); renderJbod(); renderCharts(); renderMode(); if (dragging === null && true) renderCurve();
   } catch (e) {
     $('phaseText').textContent = 'Dashboard lost connection'; $('phaseDot').className = 'dot crit';
   }

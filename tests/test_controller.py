@@ -226,7 +226,7 @@ def test_curve_temp_and_saved_curve_kept():
     config._cache["mtime"] = None
     s = config.load()
     assert s["thresholds"][0] == [55, 10] and s["mem_offset_c"] == 9 and s["control_mode"] == "curve"
-    assert config.save({"control_mode": "Targets"})["control_mode"] == "targets"
+    assert config.save({"control_mode": "Targets"})["control_mode"] == "curve"   # targets mode removed
 
 
 A = {**S, "approach_c": 20, "approach_pct": 45, "max_step_pct": 10}
@@ -277,3 +277,13 @@ def test_request_spikes_under_target_do_not_ratchet_the_fans():
             top = max(top, c.floor)
         t += 0.5
     assert top <= 45
+
+
+def test_cap_holds_the_minimum_until_it_gets_too_hot():
+    s = {"max_fan_pct": 40, "max_fan_release_c": 98}
+    assert loop.apply_cap(61, "raise", 92, s) == 40
+    assert loop.apply_cap(30, "raise", 92, s) == 30
+    assert loop.apply_cap(100, "emergency", 92, s) == 100
+    assert loop.apply_cap(60, "failsafe", None, s) == 60
+    assert loop.apply_cap(70, "raise", 98, s) == 70
+    assert loop.apply_cap(70, "raise", 92, {"max_fan_pct": 100}) == 70

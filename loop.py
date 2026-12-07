@@ -150,6 +150,16 @@ def hottest(gpus: list, s: dict) -> dict:
     return best
 
 
+def apply_cap(desired, phase: str, temp, s: dict):
+    """Hold the asked-for minimum at max_fan_pct, except in an emergency, with
+    the sensors lost, or at/above max_fan_release_c."""
+    cap = s.get("max_fan_pct") or 100
+    if (desired is None or cap >= 100 or desired <= cap or phase in ("emergency", "failsafe")
+            or temp is None or temp >= s.get("max_fan_release_c", 98)):
+        return desired
+    return cap
+
+
 def curve_temp(gpus: list, mem_offset) -> dict:
     """Curve mode: the hottest of junction (or edge) and HBM + mem_offset."""
     best = {}
@@ -529,7 +539,7 @@ def run_forever(ilo) -> None:
             continue
 
         gpus = ilo_fan.get_gpu_sensors()
-        curve_mode = s["control_mode"] == "curve"
+        curve_mode = True   # the only mode; the targets controller is kept for its step-down helpers
         hot = curve_temp(gpus, s["mem_offset_c"]) if curve_mode else hottest(gpus, s)
         temp = hot.get("temp")
         rate, predicted_over = 0.0, None
@@ -606,6 +616,10 @@ def run_forever(ilo) -> None:
                     busy=busy, idle=idle, baseline=baseline, fans_now=fans_avg)
                 reason = _reason(hot, predicted_over, rate, phase, busy_why)
 
+        capped = apply_cap(desired, phase, temp, s)
+        if capped != desired:
+            desired = capped
+            reason = f"{reason}; capped at {capped}%"
         if desired != ctl.floor and desired != pending:
             pending = desired
             writer.request(desired, ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None)
