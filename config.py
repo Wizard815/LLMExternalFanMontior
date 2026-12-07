@@ -144,9 +144,9 @@ DEFAULTS = {
     # = this container's sysfs card), or just "0,1". Empty = every card on
     # this machine. Only used when Argos's VRAM pool is on.
     "argos_cards": "",
-    "argos_poll_sec": 2,
+    "argos_poll_sec": 0.5,
 
-    "poll_sec": 0.5,             # sysfs reads take ~1 ms, so this is cheap
+    "poll_sec": 0.1,             # a read of both MI50s takes ~2 ms, so 10x a second is cheap
     "ilo_poll_sec": 5,           # how often to read actual fan speeds back from iLO
 
     "failsafe_fan_pct": 60,
@@ -205,7 +205,7 @@ SCHEMA = {
     "argos_url": (str, None, 200),
     "argos_models": (str, None, 500),
     "argos_cards": (str, None, 200),
-    "argos_poll_sec": (float, 1, 60),
+    "argos_poll_sec": (float, 0.25, 60),
     "load_power_w": (float, 0, 400),
     "load_busy_pct": (float, 0, 100),
     "hold_sec": (float, 0, 3600),
@@ -213,7 +213,7 @@ SCHEMA = {
     "step_down_pct": (int, 1, 100),
     "min_fan_pct": (int, 0, 100),
     "quantize_pct": (int, 1, 25),
-    "poll_sec": (float, 0.2, 30),
+    "poll_sec": (float, 0.1, 30),
     "predict_sec": (float, 0, 15),
     "ilo_baseline_pct": (int, 0, 100),
     "ilo_poll_sec": (float, 2, 120),
