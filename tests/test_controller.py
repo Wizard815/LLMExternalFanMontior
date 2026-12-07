@@ -280,13 +280,24 @@ def test_request_spikes_under_target_do_not_ratchet_the_fans():
 
 
 def test_cap_holds_the_minimum_until_it_gets_too_hot():
-    s = {"fan_cap_pct": 40, "fan_cap_release_c": 98}
-    assert loop.apply_cap(61, "raise", 92, s) == 40
-    assert loop.apply_cap(30, "raise", 92, s) == 30
-    assert loop.apply_cap(100, "emergency", 92, s) == 100
-    assert loop.apply_cap(60, "failsafe", None, s) == 60
-    assert loop.apply_cap(70, "raise", 98, s) == 70
-    assert loop.apply_cap(70, "raise", 92, {"fan_cap_pct": 100}) == 70
+    s = {"fan_cap_pct": 40, "fan_cap_release_c": 95, "hold_sec": 30}
+    c = loop.FanCap()
+    assert c.apply(61, "raise", 92, s, 0) == 40
+    assert c.apply(30, "raise", 92, s, 0) == 30
+    assert c.apply(100, "emergency", 92, s, 1) == 100
+    assert loop.FanCap().apply(60, "failsafe", None, s, 0) == 60
+    assert loop.FanCap().apply(70, "raise", 92, {"fan_cap_pct": 100}, 0) == 70
+
+
+def test_cap_stays_lifted_through_the_swings():
+    # 95 / 89 / 96 / 90 every half second under load: once lifted, stay lifted
+    s = {"fan_cap_pct": 40, "fan_cap_release_c": 95, "hold_sec": 30}
+    c = loop.FanCap()
+    assert c.apply(60, "raise", 92, s, 0) == 40
+    assert c.apply(60, "raise", 95, s, 1) == 60
+    assert c.apply(60, "steady", 89, s, 1.5) == 60
+    assert c.apply(60, "steady", 90, s, 30) == 60
+    assert c.apply(60, "ramp", 85, s, 31.5) == 40   # 30 s under 95: capped again
 
 
 def test_cap_survives_a_reload():

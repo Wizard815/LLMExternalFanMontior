@@ -150,14 +150,27 @@ def hottest(gpus: list, s: dict) -> dict:
     return best
 
 
-def apply_cap(desired, phase: str, temp, s: dict):
-    """Hold the asked-for minimum at fan_cap_pct, except in an emergency, with
-    the sensors lost, or at/above fan_cap_release_c."""
-    cap = s.get("fan_cap_pct") or 100
-    if (desired is None or cap >= 100 or desired <= cap or phase in ("emergency", "failsafe")
-            or temp is None or temp >= s.get("fan_cap_release_c", 98)):
-        return desired
-    return cap
+class FanCap:
+    """Holds the asked-for minimum at fan_cap_pct until the control temperature
+    reaches fan_cap_release_c (or an emergency / lost sensors). Once lifted it
+    stays lifted until the temperature has been under the release point for
+    hold_sec: MI50 junction swings 5-10 C every half second under load, and a
+    cap that flipped with every reading kept the fans from ever spinning up."""
+
+    def __init__(self):
+        self.hot_ts = None   # last time the cap was lifted by heat
+
+    def apply(self, desired, phase: str, temp, s: dict, now: float):
+        cap = s.get("fan_cap_pct") or 100
+        if desired is None or cap >= 100:
+            return desired
+        if phase in ("emergency", "failsafe") or temp is None or temp >= s.get("fan_cap_release_c", 98):
+            self.hot_ts = now
+            return desired
+        if self.hot_ts is not None and now - self.hot_ts < s.get("hold_sec", 30):
+            return desired
+        self.hot_ts = None
+        return min(desired, cap)
 
 
 def curve_temp(gpus: list, mem_offset) -> dict:
@@ -473,6 +486,7 @@ def _make_ilo():
 
 def run_forever(ilo) -> None:
     ctl = FloorController()
+    fan_cap = FanCap()
     trend = Trend()
     perf_ctl = perf.PerfController()
     tguard = thermal_guard.Guard()
@@ -616,7 +630,7 @@ def run_forever(ilo) -> None:
                     busy=busy, idle=idle, baseline=baseline, fans_now=fans_avg)
                 reason = _reason(hot, predicted_over, rate, phase, busy_why)
 
-        capped = apply_cap(desired, phase, temp, s)
+        capped = fan_cap.apply(desired, phase, temp, s, now)
         if capped != desired:
             desired = capped
             reason = f"{reason}; capped at {capped}%"
