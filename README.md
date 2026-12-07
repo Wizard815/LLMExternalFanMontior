@@ -47,9 +47,10 @@ driven from the drive temperatures, in a 3D-printed hinged hanger. See
   as the next step would be at or below what iLO runs on its own, control
   goes back to iLO.
 - **Sees models load (optional):** with `argos_url` set, fan-bridge reads
-  Argos's `/running` and `/api/inflight` (llama-swap's `/running` works too).
-  A request in flight or a model loading counts as busy; nothing loaded
-  counts as idle. See [Argos](#argos-optional).
+  Argos's `/api/schedule/status`: what each MI50 holds and for which app,
+  models loading, requests queued. Running, loading or queued counts as
+  busy; nothing loaded on these cards counts as idle. See
+  [Argos](#argos-optional).
 - **Fast reads:** GPU sensors every `poll_sec` (0.5 s; sysfs reads take
   ~1 ms). iLO writes run on their own thread, so a slow iLO (0.3-2 s per
   PATCH) never delays the next read, and only the newest value is sent.
