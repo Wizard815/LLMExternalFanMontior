@@ -39,6 +39,8 @@ services:
       # JBOD fans (ESP32, esp32/jbod_fans): same value as API_TOKEN in secrets.h.
       # Turn it on and set the ESP32's address in the dashboard.
       - JBOD_TOKEN=change-me
+      # GPU fans for the fan tiers (gpufans.py, an ESP32 with the jbod_fans firmware). Empty = JBOD_TOKEN.
+      - GPU_FANS_TOKEN=
       # Power cap API (/api/power, for Argos -> Profiles -> Power). Needs the
       # writable /gpu mounts below. Set a token to require X-Power-Token.
       - FAN_BRIDGE_POWER_TOKEN=

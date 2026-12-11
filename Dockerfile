@@ -13,7 +13,7 @@ RUN pip3 install --no-cache-dir --break-system-packages requests flask gunicorn 
     || pip3 install --no-cache-dir requests flask gunicorn upp==0.2.4
 
 WORKDIR /app
-COPY config.py ilo_fan.py loop.py app.py perf.py mclk.py jbod.py power.py metrics.py models.py guard.py heat.py evidence.py /app/
+COPY config.py ilo_fan.py loop.py app.py perf.py mclk.py jbod.py power.py metrics.py models.py guard.py heat.py evidence.py assist.py gpufans.py /app/
 COPY tools/ilo_probe.py /app/tools/ilo_probe.py
 COPY static /app/static
 

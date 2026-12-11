@@ -347,11 +347,35 @@ duct in front of the drive bays, from a printed 1U tray.
   4. In the dashboard, open *Behaviour → JBOD fans*, turn it on and enter the
      ESP32's address.
 
+## Fan tiers: GPU fans first, iLO as the counterweight (`assist_enabled`)
+
+Off by default. For a fan on each MI50, driven by an ESP32 with the same
+firmware as the JBOD fans (`esp32/jbod_fans`, set `gpu_fans_host` and
+`GPU_FANS_TOKEN` or `JBOD_TOKEN`). With tiers on, the fan curve drives the GPU
+fans (never below `gpu_fans_min_pct`), and iLO's chassis fans become the
+assist (`assist.py`, the same file on ATX-AMD). Two modes:
+
+- `assist_mode: assist` (counterweight): iLO steps in once a card is at
+  `assist_start_c` (90) and the GPU fans are at `assist_gpu_fan_pct` (95) or
+  more, ramping from `assist_min_pct` (40) to 100 % at `assist_full_c` (95).
+  Past `assist_full_c` it steps in whatever the GPU fans read. It stays on until
+  the card has been under `assist_release_c` (86) for `hold_sec`, then steps
+  down and hands back to iLO.
+- `assist_mode: curve`: iLO follows its own curve, `system_thresholds`, next to
+  the GPU fans' curve, all the time.
+
+What goes wrong: if the ESP32 can't be reached for 3 sends in a row, the tiers
+drop and iLO follows the curve again, as if assist were off. The ESP32 runs
+`gpu_fans_failsafe_pct` (100) by itself once it hasn't heard from fan-bridge
+for `gpu_fans_ttl_sec`. All GPU fans get the hottest card's speed. With tiers
+on, heat ease counts the fans as maxed once the GPU fans and the iLO assist are
+both at 100 %.
+
 ## Thermal guard (optional)
 
 A last line of defence behind the fans, off by default. The fans go to 100 % at
 `target_c + emergency_over_c` (93 °C by default) first; the guard sits above that. When any GPU's
-junction temperature reaches `guard_limit_c` (default 95 °C), `guard.py`
+junction temperature reaches `guard_limit_c` (default 98 °C; HBM: `guard_memory_c`, 93), `guard.py`
 restarts (or stops) the containers in `guard_containers`, so a runaway
 inference job is cut off even if the fans cannot keep up. Restart suits
 on-demand engines such as Argos sidecars: the model is killed, the container's
@@ -373,7 +397,7 @@ has cooled.
 | Setting | Default | Meaning |
 |---|---|---|
 | `guard_enabled` | `false` | Turn the guard on |
-| `guard_limit_c` | `95` | Junction temperature that trips it (60–110) |
+| `guard_limit_c` | `98` | Junction temperature that trips it (60–110) |
 | `guard_cooldown_sec` | `60` | Shortest time between two trips |
 | `guard_action` | `restart` | `restart` or `stop` |
 | `guard_containers` | `[]` | Container names, e.g. `["quartz", "llaminar", "maya"]` |

@@ -14,6 +14,9 @@ import json
 import os
 import threading
 
+import assist
+import gpufans
+
 SETTINGS_PATH = os.environ.get("SETTINGS_PATH", "/data/settings.json")
 
 CURVE_TEMP_MIN = 30
@@ -161,7 +164,7 @@ DEFAULTS = {
     # Thermal guard (guard.py): the last line behind the fans. At guard_limit_c
     # junction it restarts/stops the listed containers once per overheat.
     "guard_enabled": False,
-    "guard_limit_c": 95,
+    "guard_limit_c": 98,         # after the fans (and assist) and heat ease have had their go
     "guard_cooldown_sec": 60,
     "guard_action": "restart",   # "restart" or "stop"
     "guard_containers": [],      # container names, e.g. ["quartz", "llaminar", "maya"]
@@ -204,8 +207,13 @@ DEFAULTS = {
     "jbod_poll_sec": 5,
 }
 
+DEFAULTS.update(assist.DEFAULTS)    # fan tiers (assist.py)
+DEFAULTS.update(gpufans.DEFAULTS)   # GPU fans on an ESP32 (gpufans.py)
+
 # key -> (type, min, max). None bounds = unbounded.
 SCHEMA = {
+    **assist.SCHEMA,
+    **gpufans.SCHEMA,
     "mem_offset_c": (float, 0, 40),
     "target_c": (float, 60, 95),
     "hbm_target_c": (float, 60, 92),
@@ -272,7 +280,7 @@ SCHEMA = {
     "jbod_poll_sec": (float, 2, 60),
 }
 
-CURVE_KEYS = ("jbod_curve", "thresholds")
+CURVE_KEYS = ("jbod_curve", "thresholds", "system_thresholds")
 GUARD_ACTIONS = ("restart", "stop")
 
 
@@ -371,6 +379,15 @@ def _normalize(data: dict) -> dict:
     return out
 
 
+def _fix_order(d: dict) -> dict:
+    """Assist temperatures in order: release < start < full."""
+    if d["assist_full_c"] <= d["assist_start_c"]:
+        d["assist_full_c"] = d["assist_start_c"] + 1
+    if d["assist_release_c"] >= d["assist_start_c"]:
+        d["assist_release_c"] = d["assist_start_c"] - 1
+    return d
+
+
 def _clean_preset(p: dict) -> dict:
     """Missing keys take the defaults, so presets saved by older versions
     (curve only, or targets only) still load."""
@@ -415,7 +432,7 @@ def _load_locked() -> dict:
             raw = json.load(f)
     except (OSError, json.JSONDecodeError):
         raw = _cache["data"] or {}
-    data = _normalize(raw)
+    data = _fix_order(_normalize(raw))
     if data != raw:
         _write(data)
     else:
@@ -441,6 +458,7 @@ def save(partial: dict) -> dict:
                 current[k] = _special(k, v)
             elif k in SCHEMA:
                 current[k] = _coerce(k, v)
+        _fix_order(current)
         _write(current)
         return copy.deepcopy(current)
 

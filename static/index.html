@@ -302,12 +302,21 @@ const FIELDS = [
   ['Coming down', 'Hold after the last time it was over target, then step. While busy steps come 3× slower; with nothing loaded, or no work and well under target, every few seconds. A speed that proved too low under bursty work is kept until the GPUs have had no work for "Remember". At or below what iLO runs on its own, control goes back to iLO.', [
     ['hold_sec', 'Hold before stepping', 's'], ['step_down_pct', 'Step size', '%'], ['step_down_sec', 'Every', 's'], ['idle_step_down_sec', 'Every, when idle', 's'],
     ['remember_sec', 'Remember', 's'], ['min_fan_pct', 'Idle minimum', '%'], ['ilo_baseline_pct', 'iLO on its own (0 = learn)', '%']]],
+  ['Fan tiers (GPU fans + iLO assist)', 'Needs GPU fans on an ESP32 (same firmware as the JBOD fans) at “GPU fans ESP32”. On: the curve drives the GPU fans, and iLO’s chassis fans are the assist. Assist mode: iLO steps in once a card is at “Start” and the GPU fans are at “GPU fan at”, from “Start at” to 100% at “Full”, and steps down once the card is under “Release” for the hold time. Own curve mode: iLO follows its own curve (°C:%, 6 points). If the ESP32 can’t be reached, iLO follows the curve again and the ESP32 runs its failsafe speed by itself.', [
+    ['assist_enabled', 'Enabled (tiers)', 'bool'], ['assist_mode', 'Mode', 'select:assist,curve'],
+    ['gpu_fans_host', 'GPU fans ESP32', 'text'], ['gpu_fans_min_pct', 'GPU fans never below', '%'], ['gpu_fans_failsafe_pct', 'ESP32 failsafe', '%'],
+    ['assist_start_c', 'Start', 'temp'], ['assist_full_c', 'Full', 'temp'], ['assist_release_c', 'Release under', 'temp'],
+    ['assist_gpu_fan_pct', 'GPU fan at', '%'], ['assist_min_pct', 'Start at', '%'], ['system_thresholds', 'Own curve (°C:%)', 'curve']]],
+  ['Heat ease', 'When the fans are already uncapped (with tiers: the GPU fans and the iLO assist both at 100%) and a card stays over “Strained” for the wait time (or at once at “Hard”), clocks are unpinned, then the top HBM state is dropped; back after the relax time cool.', [
+    ['heat_enabled', 'Enabled', 'bool'], ['heat_junction_c', 'Strained: junction ≥', 'temp'], ['heat_memory_c', 'or HBM ≥', 'temp'],
+    ['heat_hard_junction_c', 'Hard: junction ≥', 'temp'], ['heat_hard_memory_c', 'or HBM ≥', 'temp'], ['heat_after_sec', 'Wait', 's'],
+    ['heat_relax_junction_c', 'Relax: junction <', 'temp'], ['heat_relax_memory_c', 'and HBM <', 'temp'], ['heat_relax_sec', 'Relax after', 's']]],
   ['Fan cap', 'The highest minimum fan-bridge asks iLO for, whatever the curve says (100 = no cap). At or above “Lifted at” (control temperature), in an emergency or with the sensors lost, the cap is lifted. iLO can still run the fans higher on its own.', [
     ['fan_cap_pct', 'Never ask above', '%'], ['fan_cap_release_c', 'Lifted at', 'temp']]],
   ['Safety', 'This far over a target the fans go straight to 100 %. If the GPU sensors vanish, the failsafe minimum is set.', [
     ['emergency_over_c', 'Emergency at target +', 'dT'], ['failsafe_fan_pct', 'Sensors lost →', '%'], ['failsafe_after_polls', 'After missed polls', ''], ['quantize_pct', 'Round up to', '%']]],
   ['Thermal guard (optional)', 'Last line behind the fans: at this junction temperature it restarts (or stops) the listed containers once per overheat, e.g. quartz, llaminar, maya. Needs the restart-only fan-bridge-docker-proxy; without it, it only logs what it would do.', [
-    ['guard_enabled', 'Enabled', 'bool'], ['guard_limit_c', 'Trip at junction', 'temp'], ['guard_cooldown_sec', 'At most every', 's'],
+    ['guard_enabled', 'Enabled', 'bool'], ['guard_limit_c', 'Trip at junction', 'temp'], ['guard_memory_c', 'or HBM at', 'temp'], ['guard_cooldown_sec', 'At most every', 's'],
     ['guard_action', 'Action', 'select:restart,stop'], ['guard_containers', 'Containers', 'text']]],
   ['Argos (optional)', 'Address of Argos (or llama-swap), e.g. http://argos:8080 on the same Docker network. Argos cards: which of Argos’s pool cards are these MI50s, as "0=card1, 1=card2" (Argos id = this server’s card) or "0,1"; empty = every card on this machine. Models: only used when Argos’s VRAM pool is off, a comma list of name fragments. A key with scheduler access "read" goes in the ARGOS_API_KEY env var.', [
     ['argos_url', 'Address', 'text'], ['argos_cards', 'Argos cards = MI50s', 'text'], ['argos_models', 'Models (no pool)', 'text'], ['argos_poll_sec', 'Check every', 's']]],
@@ -325,7 +334,11 @@ function buildFields(root, groups) {
     const box = document.createElement('div');
     if (title) box.innerHTML = `<div style="font-weight:600;margin-bottom:4px">${title}</div>`;
     for (const [key, label, unit] of fields) {
-      if (unit === 'text' || unit.startsWith('select:')) {
+      if (unit === 'curve') {
+        const d = document.createElement('label'); d.className = 'field wide';
+        d.innerHTML = `<span>${label}</span><input type="text" data-k="${key}" data-t="curve" spellcheck="false" placeholder="75:0, 80:30, 84:45, 88:65, 92:100, 95:100">`;
+        box.appendChild(d);
+      } else if (unit === 'text' || unit.startsWith('select:')) {
         const d = document.createElement('label'); d.className = 'field wide';
         d.innerHTML = `<span>${label}</span>` + (unit === 'text' ? `<input type="text" data-k="${key}" data-t="text" spellcheck="false">`
           : `<select data-k="${key}" data-t="text">${unit.slice(7).split(',').map(o => `<option>${o}</option>`).join('')}</select>`);
@@ -348,7 +361,8 @@ function buildFields(root, groups) {
   root.addEventListener('change', e => {
     const k = e.target.dataset.k; if (!k) return;
     const t = e.target.dataset.t, n = Number(e.target.value);
-    const v = e.target.type === 'checkbox' ? e.target.checked : t === 'text' ? e.target.value : e.target.value === '' ? null
+    const v = e.target.type === 'checkbox' ? e.target.checked : t === 'text' ? e.target.value
+      : t === 'curve' ? e.target.value.split(',').map(p => p.split(':').map(Number)) : e.target.value === '' ? null
       : t === 'dt' ? Math.round(n / (isF() ? 1.8 : 1) * 10) / 10 : t === 'temp' ? Math.round(fromU(n) * 10) / 10 : n;
     saveSettings({[k]: v});
   });
@@ -360,6 +374,7 @@ function fillSettings() {
     const v = S[el.dataset.k];
     if (el.type === 'checkbox') el.checked = !!v;
     else if (el.dataset.t === 'dt') { el.value = v == null ? '' : Math.round(dT(v) * 10) / 10; el.parentNode.dataset.u = U(); }
+    else if (el.dataset.t === 'curve') el.value = (v || []).map(p => p[0] + ':' + p[1]).join(', ');
     else if (el.dataset.t === 'temp') { el.value = v == null ? '' : Math.round(toU(v)); el.parentNode.dataset.u = U(); }
     else el.value = v == null ? '' : v;
   });
@@ -457,7 +472,11 @@ function renderStatus() {
   $('log').textContent = cText((st.recent_log || []).slice().reverse().join('\n'));
   const perf = st.perf_mode ? `GPU perf: ${st.perf_mode}` + (st.perf_mode === 'high' && S.perf_control ? ` (${st.perf_idle_remaining_sec}s to auto)` : '') : '';
   const m = st.mclk || {};
-  $('mclk').textContent = [perf, `MCLK step: ${m.target ? m.target + ' MHz, ' : 'off, '}${m.status || ''}`].filter(Boolean).join(' · ');
+  const asst = st.assist_phase && st.assist_phase !== 'off'
+    ? (st.tiers ? `GPU fans ${fmt(st.gpu_fan_pct)}% · iLO assist: ${st.assist_pct ? st.assist_pct + '% (' + st.assist_phase + ')' : 'off'}${st.assist_why ? ', ' + cText(st.assist_why) : ''}`
+       : `Fan tiers waiting: ${(st.gpu_fans || {}).error ? 'GPU fans ESP32 unreachable (' + (st.gpu_fans || {}).error + ')' : 'set the GPU fans ESP32'}; iLO follows the curve`) : '';
+  const heatTxt = Object.entries(st.heat || {}).filter(([, h]) => h.level).map(([p, h]) => `${p} ${h.name}`).join(', ');
+  $('mclk').textContent = [asst, heatTxt ? 'Heat ease: ' + heatTxt : '', perf, `MCLK step: ${m.target ? m.target + ' MHz, ' : 'off, '}${m.status || ''}`].filter(Boolean).join(' · ');
 }
 
 function renderMode() {

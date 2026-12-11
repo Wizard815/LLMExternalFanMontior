@@ -89,6 +89,15 @@ def render(st: dict, jb: dict) -> str:
     o.add("fanbridge_applied_fan_percent", "Fan minimum iLO has accepted from fan-bridge.", g_, st.get("floor_pct"))
     o.add("fanbridge_baseline_fan_percent", "What iLO runs the fans at on its own.", g_, st.get("baseline_pct"))
 
+    o.add("fanbridge_tiers", "1 while the GPU fans run the curve and iLO assists.", g_, bool(st.get("tiers")))
+    o.add("fanbridge_gpu_fan_percent", "GPU fans (ESP32) asked for.", g_, st.get("gpu_fan_pct"))
+    if st.get("tiers"):
+        o.add("fanbridge_assist_fan_percent", "iLO fan minimum from the assist (0 = iLO alone).", g_, st.get("assist_pct"))
+        o.add("fanbridge_assist_engaged", "1 while iLO's fans are assisting.", g_, bool(st.get("assist_pct")))
+    for pci, h in (st.get("heat") or {}).items():
+        o.add("fanbridge_heat_ease_level", "Heat ease level (0 normal, 1 unpinned, 2 no top HBM state).", g_,
+              h.get("level"), {"pci": pci})
+
     phase = st.get("phase")
     for p in PHASES:
         o.add("fanbridge_phase", "1 for the current control phase.", g_, p == phase, {"phase": p})

@@ -45,7 +45,9 @@ import queue
 import threading
 import time
 
+import assist
 import config
+import gpufans
 import guard as thermal_guard
 import evidence
 import heat
@@ -91,6 +93,12 @@ state = {
     "busy_why": "",
     "dry_run": False,          # no iLO creds: decisions are shown but not sent
     "latency": None,           # {"detect_to_applied_ms", "patch_ms", "pct", "ts"} of the last raise
+    "tiers": False,            # GPU fans on the curve, iLO as the assist (assist.py)
+    "assist_pct": None,        # iLO fan minimum from the assist (tiers on)
+    "assist_phase": "off",     # off | ready | assist | curve | hold | ramp
+    "assist_why": "",
+    "gpu_fan_pct": None,       # what the GPU fans (ESP32) were asked for
+    "gpu_fans": {},            # gpufans snapshot
     "perf_mode": None,
     "perf_idle_remaining_sec": 0,
     "ilo": {"fans": [], "floor_pct": None, "ambient_c": None, "ts": None, "error": None},
@@ -453,9 +461,10 @@ class IloWriter:
         self._want = None
         self._cv = threading.Condition()
 
-    def request(self, pct: int, detect_ts) -> None:
+    def request(self, pct: int, detect_ts, main: bool = True) -> None:
+        """main: this is the curve's floor (tiers off). False: the assist's."""
         with self._cv:
-            self._want = (pct, detect_ts, time.time())
+            self._want = (pct, detect_ts, main)
             self._cv.notify()
 
     def run(self) -> None:
@@ -463,12 +472,12 @@ class IloWriter:
             with self._cv:
                 while self._want is None:
                     self._cv.wait()
-                pct, detect_ts, req_ts = self._want
+                pct, detect_ts, main = self._want
                 self._want = None
             t0 = time.time()
             ok = True if self.ilo is None else self.ilo.set_fan_floor_pct(pct)
             t1 = time.time()
-            self.results.put({"pct": pct, "ok": ok, "detect_ts": detect_ts, "t0": t0, "t1": t1})
+            self.results.put({"pct": pct, "ok": ok, "detect_ts": detect_ts, "t0": t0, "t1": t1, "main": main})
             if ok:
                 _ilo_wake.set()
             else:
@@ -497,6 +506,12 @@ def run_forever(ilo) -> None:
     heat_state = {}
     writer = IloWriter(ilo)
     threading.Thread(target=_supervise, args=(writer.run,), daemon=True, name="ilo-writer").start()
+    gfans = gpufans.GpuFans()
+    threading.Thread(target=_supervise, args=(gfans.run,), daemon=True, name="gpu-fans").start()
+    asst = assist.Assist()
+    ilo_applied = None          # what iLO last accepted (curve floor, or the assist's with tiers on)
+    gpu_pending = None
+    was_tiers = False
     no_temps = 0
     last_phase = None
     pending = None              # pct requested from the writer, not yet answered
@@ -511,6 +526,7 @@ def run_forever(ilo) -> None:
             found = ilo.read_status().get("floor_pct")
             if found is not None:
                 ctl.adopt(int(found), time.time())
+                ilo_applied = int(found)
                 _log(f"iLO fan minimum is currently {found}%.")
         except Exception as e:
             _log(f"Could not read the current iLO fan minimum ({e}); will set it on the first cycle.")
@@ -530,6 +546,16 @@ def run_forever(ilo) -> None:
             if not r["ok"]:
                 _log(f"Setting fan minimum to {r['pct']}% failed; retrying in {PUSH_RETRY_SEC}s.")
                 continue
+            prev_ilo, ilo_applied = ilo_applied, r["pct"]
+            if r["main"] and r["pct"] == ctl.floor and prev_ilo != ctl.floor:
+                _log(f"iLO follows the curve: fan minimum {r['pct']}%.")
+                last_change_ts = r["t1"]
+                continue
+            if not r["main"]:
+                last_change_ts = r["t1"]
+                _log(f"iLO assist \u2192 {r['pct']}% ({state['assist_why']})." if r["pct"] > s["min_fan_pct"]
+                     else f"iLO assist off: iLO runs the chassis fans alone.")
+                continue
             old = ctl.floor
             ctl.commit(r["pct"])
             last_change_ts = r["t1"]
@@ -547,6 +573,28 @@ def run_forever(ilo) -> None:
                 _log(f"Handed back to iLO (fan minimum {r['pct']}%).")
             else:
                 _log(f"Fan minimum \u2193 {r['pct']}%.")
+
+        while True:
+            try:
+                r = gfans.results.get_nowait()
+            except queue.Empty:
+                break
+            if r["pct"] == gpu_pending:
+                gpu_pending = None
+            if not r["ok"]:
+                _log(f"GPU fans: setting {r['pct']}% failed ({gfans.error}).")
+                continue
+            old = ctl.floor
+            if r["pct"] == old:
+                continue
+            ctl.commit(r["pct"])
+            if old is None or r["pct"] > old:
+                lat = {"pct": r["pct"], "patch_ms": round((r["t1"] - r["t0"]) * 1000), "ts": r["t1"],
+                       "detect_to_applied_ms": round((r["t1"] - r["detect_ts"]) * 1000) if r["detect_ts"] else None}
+                _set(latency=lat)
+                _log(f"GPU fans \u2191 {max(r['pct'], s['gpu_fans_min_pct'])}% ({state['reason']}).")
+            else:
+                _log(f"GPU fans \u2193 {max(r['pct'], s['gpu_fans_min_pct'])}%.")
 
         if s["paused"]:
             if last_phase != "paused":
@@ -576,7 +624,16 @@ def run_forever(ilo) -> None:
                 and ilo_st["ts"] - last_change_ts > BASELINE_SETTLE_SEC
                 and ((ctl.floor or 0) <= s["min_fan_pct"] or min(fan_pcts) > (ctl.floor or 0) + 2)):
             learned_baseline = min(fan_pcts)
-        if s["ilo_baseline_pct"]:
+        tiers = bool(s["assist_enabled"] and gfans.configured(s) and gfans.link_ok())
+        if tiers != was_tiers:
+            _log("Fan tiers on: the GPU fans follow the curve, iLO's fans assist." if tiers else
+                 ("Fan tiers off: iLO follows the curve again"
+                  + (f" (GPU fans' ESP32 unreachable: {gfans.error}; it fails safe on its own)." if s["assist_enabled"] and gfans.configured(s) else ".")))
+            was_tiers = tiers
+        if tiers:
+            # The curve drives the GPU fans, which nothing else runs: their own minimum is the baseline.
+            baseline, b_src = s["gpu_fans_min_pct"], "GPU fan minimum"
+        elif s["ilo_baseline_pct"]:
             baseline, b_src = s["ilo_baseline_pct"], "set"
         else:
             baseline, b_src = learned_baseline, ("learned" if learned_baseline is not None else None)
@@ -617,6 +674,9 @@ def run_forever(ilo) -> None:
             try:
                 # "Fans uncapped": the cap has released (or there is none), so more fan has been tried.
                 uncapped = fan_cap.hot_ts is not None or (s.get("fan_cap_pct") or 100) >= 100
+                if tiers:
+                    # Tiers: the fans can't keep up once the GPU fans and the iLO assist are both at 100 %.
+                    uncapped = assist.fans_maxed(max(ctl.floor or 0, s["gpu_fans_min_pct"]), asst.pct, s)
                 heat_state = heat_ctl.update(gpus, s, now, uncapped, busy, _log)
             except Exception as e:
                 _log(f"Heat ease error: {e}")
@@ -646,9 +706,22 @@ def run_forever(ilo) -> None:
         if capped != desired:
             desired = capped
             reason = f"{reason}; capped at {capped}%"
-        if desired != ctl.floor and desired != pending:
-            pending = desired
-            writer.request(desired, ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None)
+        detect = ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None
+        if tiers:
+            gpu_fan = max(desired, s["gpu_fans_min_pct"])
+            if desired != ctl.floor and desired != gpu_pending:
+                gpu_pending = desired
+                gfans.request(desired, detect, temp)
+            a_pct, a_phase, a_why = asst.decide(temp, gpu_fan, now, s, failsafe=phase == "failsafe")
+            ilo_want, ilo_main = max(a_pct, s["min_fan_pct"]), False
+        else:
+            gpu_fan = None
+            asst.decide(None, None, now, {**s, "assist_enabled": False})
+            a_pct, a_phase, a_why = None, ("off" if not s["assist_enabled"] else "no GPU fans"), ""
+            ilo_want, ilo_main = desired, True
+        if ilo_want != ilo_applied and ilo_want != pending:
+            pending = ilo_want
+            writer.request(ilo_want, detect if ilo_main else None, ilo_main)
 
         if phase != last_phase and last_phase not in (None, "starting"):
             if phase == "hold" and last_phase in ("raise", "approach", "emergency", "failsafe"):
@@ -668,6 +741,7 @@ def run_forever(ilo) -> None:
                         "control_c": round(temp, 1) if temp is not None else None,
                         "floor": ctl.floor, "pending": pending, "want": desired, "phase": phase,
                         "cap_lifted": fan_cap.hot_ts is not None, "ilo": ilo_fans,
+                        "tiers": tiers, "gpu_fan": gpu_fan, "assist": a_pct, "assist_phase": a_phase,
                         "reason": reason}, argos, s["evidence_sec"])
             except Exception as e:
                 _log(f"Evidence sample error: {e}")
@@ -691,6 +765,8 @@ def run_forever(ilo) -> None:
                 baseline_pct=baseline, baseline_source=b_src,
                 phase=phase, countdown_sec=countdown, reason=reason,
                 loaded_cards=loaded, busy=busy, idle=idle, busy_why=busy_why, last_poll_ts=now,
+                tiers=tiers, assist_pct=a_pct, assist_phase=a_phase, assist_why=a_why,
+                gpu_fan_pct=gpu_fan, gpu_fans=gfans.snapshot() if gfans.configured(s) else {},
                 last_error=None if temp is not None else state["last_error"],
             )
         time.sleep(s["poll_sec"])
