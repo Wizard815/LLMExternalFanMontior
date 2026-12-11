@@ -47,9 +47,9 @@ docker logs --tail 15 fan-monitor 2>&1 | sed 's/^/  log: /'
 MODEL=${1:-}
 if [ -n "$MODEL" ]; then
   echo "== Load test (llama-bench, ~2 min): watch junction, blower and perf level"
-  docker run --rm -d --name fan-loadtest --device /dev/kfd --device /dev/dri --group-add video \
+  docker run --rm -d --name fan-loadtest --device /dev/kfd --device /dev/dri --group-add 44 --group-add 991 --entrypoint /app/llama-bench \
     -v /data/llmbin:/data/llmbin -v "$(dirname "$MODEL")":/m:ro mx-llamacpp-codebox:5ff08ab \
-    llama-bench -m "/m/$(basename "$MODEL")" -p 2048 -n 512 -r 3 >/dev/null || exit 1
+    -m "/m/$(basename "$MODEL")" -p 2048 -n 512 -r 3 >/dev/null || exit 1
   MAXJ=0
   for i in $(seq 1 60); do
     J=$(curl -fs $API/api/state | python3 -c 'import json,sys; s=json.load(sys.stdin)["state"]; g=(s["gpus"] or [{}])[0]; print("%.0f %s %s %s" % (g.get("junction_c") or 0, s["floor_pct"], s["phase"], s.get("perf_mode")))')

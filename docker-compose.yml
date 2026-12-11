@@ -39,7 +39,8 @@ services:
       - ATX_HWMON=nct6687
       - ATX_HWMON_ROOTS=/fanchip
       - ATX_FANS=4,6                      # System Fan #2 and #4 (case fans): raised above the BIOS curve only
-      # GPU blower (1080 fan on the MI50, header SYS_FAN1 = channel 3, found by a fan-off test 2026-12-08):
+      # GPU blower (1080 fan on the MI50, header SYS_FAN1 = channel 3, found by a fan-off test 2026-12-08).
+      # Since 2026-12-11 it is on an extension cable and fan3_input reads 0 RPM (tach likely not passed).
       # taken from the BIOS for good, idles at ATX_OWNED_MIN_PCT, follows the curve, 100% if fan-monitor exits.
       - ATX_OWNED_FANS=3
       - ATX_OWNED_MIN_PCT=30
@@ -75,7 +76,10 @@ services:
       # and mclk.py only touch dirs whose PCI id is an MI50/MI60 (0x66a0-0x66af, Radeon VII vBIOS
       # included). The T400 (0000:06:00.0) is not mounted.
       - type: bind
-        source: /sys/bus/pci/devices/0000:03:00.0
+        # Through a symlink: a bind source with ':' in it (the PCI address) is rejected by
+        # compose ("invalid volume specification"). Unraid does the same (gpu-links/).
+        #   ln -sfn /sys/bus/pci/devices/0000:03:00.0 /data/appdata/fan-monitor/gpu-links/mi50-03
+        source: /data/appdata/fan-monitor/gpu-links/mi50-03
         target: /gpu/mi50-03
       - /var/run/docker.sock:/var/run/docker.sock   # only the gate inside uses it
 
