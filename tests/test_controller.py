@@ -132,3 +132,73 @@ def test_ilo_setting_names_are_read_under_new_names():
     s = config.load()
     assert s["board_baseline_pct"] == 35 and s["fan_poll_sec"] == 7
     assert "ilo_baseline_pct" not in s and "ilo_poll_sec" not in s
+
+
+# --- ported from ILO-AMD (2026-12-11): Argos activity, fan cap, look-ahead limit, busy/idle steps ---
+
+def test_activity_from_gpus_and_argos():
+    assert loop.activity([], {}) == (False, False, "")
+    busy, idle, why = loop.activity(["card2"], {"inflight": 2, "loading": [], "idle": False})
+    assert busy and not idle and "card2" in why and "2 requests" in why
+    assert loop.activity([], {"inflight": 0, "loading": [], "idle": True})[:2] == (False, True)
+    assert loop.activity(["card2"], {"inflight": 0, "loading": [], "idle": True})[1] is False
+
+
+def test_argos_request_in_flight_turns_the_load_floor_on():
+    busy, _, why = loop.activity([], {"inflight": 1, "apps": ["faith"], "idle": False})
+    t, reason = loop.compute_target(45, [why] if busy else [], S, why=why)
+    assert t == S["load_floor_pct"] and "1 request in flight (faith)" in reason
+
+
+def test_look_ahead_lifts_the_curve_by_max_step_only():
+    s = {**S, "max_step_pct": 10}
+    # measured 70 C is 85% on the codebox curve; a spike read ahead as 90 C would be 100%
+    t, _ = loop.compute_target(90, [], s, rate=6.0, now_c=70)
+    assert t == 95
+    assert loop.compute_target(90, [], s)[0] == 100      # no measured temp given: unchanged
+    assert loop.compute_target(70, [], s, now_c=72)[0] == loop.compute_target(70, [], s)[0]   # falling: no limit
+
+
+def test_idle_skips_hold_and_steps_fast_busy_steps_slow():
+    c = loop.FloorController()
+    c.commit(80)
+    s = {**S, "idle_step_down_sec": 5}
+    d, ph, _ = c.decide(0, 0, s, idle=True); assert (d, ph) == (75, "ramp"); c.commit(d)
+    assert c.decide(0, 4, s, idle=True)[0] == 75
+    assert c.decide(0, 5, s, idle=True)[0] == 70
+    c = loop.FloorController()
+    c.commit(80)
+    c.decide(0, 0, s, busy=True)                          # hold starts
+    d, ph, _ = c.decide(0, 60, s, busy=True); assert (d, ph) == (75, "ramp"); c.commit(d)
+    assert c.decide(0, 60 + 15, s, busy=True)[0] == 75     # 3 x step_down_sec while busy
+    assert c.decide(0, 60 + 45, s, busy=True)[0] == 70
+
+
+def test_cap_holds_the_floor_until_it_gets_too_hot():
+    s = {"fan_cap_pct": 40, "fan_cap_release_c": 95, "hold_sec": 30}
+    c = loop.FanCap()
+    assert c.apply(61, "boost", 92, s, 0) == 40
+    assert c.apply(30, "boost", 92, s, 0) == 30
+    assert loop.FanCap().apply(60, "failsafe", None, s, 0) == 60
+    assert loop.FanCap().apply(70, "boost", 92, {"fan_cap_pct": 100}, 0) == 70
+
+
+def test_cap_stays_lifted_through_the_swings():
+    s = {"fan_cap_pct": 40, "fan_cap_release_c": 95, "hold_sec": 30}
+    c = loop.FanCap()
+    assert c.apply(60, "boost", 92, s, 0) == 40
+    assert c.apply(60, "boost", 95, s, 1) == 60
+    assert c.apply(60, "hold", 89, s, 1.5) == 60
+    assert c.apply(60, "hold", 90, s, 30) == 60
+    assert c.apply(60, "ramp", 85, s, 31.5) == 40   # 30 s under 95: capped again
+
+
+def test_cap_and_argos_settings_survive_a_reload():
+    config.save({"fan_cap_pct": 40, "fan_cap_release_c": 95, "argos_url": "http://argos:8080", "argos_cards": "0=card2"})
+    config._cache["mtime"] = None
+    s = config.load()
+    assert s["fan_cap_pct"] == 40 and s["fan_cap_release_c"] == 95
+    assert s["argos_url"] == "http://argos:8080" and s["argos_cards"] == "0=card2"
+    import pytest
+    with pytest.raises(ValueError):
+        config.save({"argos_url": "http://a\nb"})

@@ -53,6 +53,10 @@ BUILTIN_PRESETS = {
 DEFAULTS = {
     "thresholds": DEFAULT_CURVE,
     "predict_sec": 3,            # look ahead along a rising temperature this many seconds (0 = off)
+    # The look-ahead may lift the curve by at most this much: an MI50 junction
+    # jumps 10-15 C in a second when a request starts, and one spike (87 C
+    # rising 6 C/s, read as 98 C) used to send the fans to 100%.
+    "max_step_pct": 10,
 
     # Load trigger: power/busy jump the moment work starts, about a second
     # before junction spikes 20+ C. 0 floor = off.
@@ -67,6 +71,16 @@ DEFAULTS = {
     "step_down_sec": 15,
     "step_down_pct": 5,
     "min_fan_pct": 0,
+    # Once nothing is loaded (Argos says no model on these GPUs) hold is
+    # skipped and the fans step down every idle_step_down_sec. While busy
+    # (load, or a request in flight per Argos) steps come 3x slower.
+    "idle_step_down_sec": 5,
+    # Highest floor fan-monitor asks for (100 = no cap). Above
+    # fan_cap_release_c (control temperature), in failsafe or with the sensors
+    # lost the cap is lifted, and it stays lifted until the temperature has
+    # been under the release point for hold_sec.
+    "fan_cap_pct": 100,
+    "fan_cap_release_c": 98,
     # What the board runs the driven fans at on its own. 0 = learn it from the readback.
     # A minimum at or below this changes nothing, so control is handed back
     # as soon as stepping down would go below it.
@@ -75,7 +89,7 @@ DEFAULTS = {
     # every 1% wiggle.
     "quantize_pct": 5,
 
-    "poll_sec": 0.5,             # sysfs reads take ~1 ms, so this is cheap
+    "poll_sec": 0.1,             # a read of the MI50 takes ~1 ms, so 10x a second is cheap
     "fan_poll_sec": 2,           # how often to read actual fan speeds back from the board
 
     # HBM limit is ~94 C vs ~105 C junction, so HBM counts as this much hotter.
@@ -97,6 +111,17 @@ DEFAULTS = {
     "guard_action": "restart",   # "restart" or "stop"
     "guard_containers": [],      # container names, e.g. ["quartz", "llaminar", "maya"]
 
+    # Optional: watch Argos (models.py) for models loading, running and
+    # unloading, and requests in flight. Empty URL = off. The API key, if
+    # Argos needs one, goes in the ARGOS_API_KEY env var. argos_models: comma
+    # list of model-name fragments that run on this GPU (empty = all).
+    # argos_cards: which of Argos's cards are this machine's MI50
+    # ("0=card2", or just "0"). Empty = every card on this machine.
+    "argos_url": "",
+    "argos_models": "",
+    "argos_cards": "",
+    "argos_poll_sec": 0.5,
+
     "paused": False,
     "presets": {},               # user presets: name -> {PRESET_KEYS}
 }
@@ -111,7 +136,15 @@ SCHEMA = {
     "step_down_pct": (int, 1, 100),
     "min_fan_pct": (int, 0, 100),
     "quantize_pct": (int, 1, 25),
-    "poll_sec": (float, 0.2, 30),
+    "poll_sec": (float, 0.1, 30),
+    "max_step_pct": (int, 5, 50),
+    "idle_step_down_sec": (float, 1, 600),
+    "fan_cap_pct": (int, 20, 100),
+    "fan_cap_release_c": (float, 85, 105),
+    "argos_url": (str, None, 200),
+    "argos_models": (str, None, 500),
+    "argos_cards": (str, None, 200),
+    "argos_poll_sec": (float, 0.25, 60),
     "predict_sec": (float, 0, 15),
     "board_baseline_pct": (int, 0, 100),
     "fan_poll_sec": (float, 1, 120),
@@ -173,6 +206,15 @@ def _coerce(key, value):
     typ, lo, hi = SCHEMA[key]
     if key == "mem_offset_c" and value in (None, "", "null"):
         return None
+    if typ is str:
+        v = str(value if value is not None else "").strip()
+        if "\n" in v or "\r" in v:
+            raise ValueError(f"{key} must be one line")
+        if isinstance(lo, tuple):          # choices
+            if v not in lo:
+                raise ValueError(f"{key} must be one of {', '.join(lo)}")
+            return v
+        return v[:hi] if hi else v
     if typ is bool:
         if isinstance(value, str):
             return value.lower() in ("1", "true", "on", "yes")

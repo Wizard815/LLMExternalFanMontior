@@ -3,7 +3,7 @@
 Drives an ordinary ATX motherboard's fans from GPU temperatures. The board's
 fan curves only know CPU and board sensors, not the temperature of an add-in
 GPU like the AMD Instinct MI50, so on their own they never spin up for it.
-Fan Monitor reads the GPU sensors every half second, takes the fans you list
+Fan Monitor reads the GPU sensors ten times a second, takes the fans you list
 when the GPU needs more air than the board gives it, and hands them back to
 the board's own curve once the GPU cools down.
 
@@ -89,7 +89,11 @@ re-reads it every cycle. Main keys:
 | `step_down_sec` / `step_down_pct` | 15 / 5 | how fast it steps down |
 | `min_fan_pct` | 0 | idle minimum (0 = the board fully in control) |
 | `quantize_pct` | 5 | round targets up to this step |
-| `poll_sec` / `fan_poll_sec` | 0.5 / 2 | GPU and fan readback intervals |
+| `poll_sec` / `fan_poll_sec` | 0.1 / 2 | GPU and fan readback intervals |
+| `max_step_pct` | 10 | the look-ahead lifts the curve by at most this much over the measured temp |
+| `idle_step_down_sec` | 5 | step interval once Argos says nothing is loaded (no hold either) |
+| `fan_cap_pct` / `fan_cap_release_c` | 100 / 98 | highest floor asked for (100 = no cap); lifted at the release temp, in failsafe, and for `hold_sec` after |
+| `argos_url` / `argos_cards` / `argos_models` / `argos_poll_sec` | off | Argos watch (below) |
 | `mem_offset_c` | 11 | HBM counts as this much hotter (null = ignore HBM) |
 | `failsafe_fan_pct` / `failsafe_after_polls` | 60 / 5 | floor when sensors vanish |
 | `perf_control` | false | perf on demand on/off |
@@ -102,7 +106,49 @@ still load: `ilo_baseline_pct` and `ilo_poll_sec` are read as
 
 API: `GET /api/state`, `GET /api/history?since=<ts>`,
 `POST /api/settings` (any subset of the keys above, JSON),
-`POST /api/presets/{apply,save,delete}` (`{"name": ...}`), `GET /api/fans`.
+`POST /api/presets/{apply,save,delete}` (`{"name": ...}`), `GET /api/fans`,
+`GET /metrics` (Prometheus), `GET`/`POST /api/power` (below).
+
+Set `FAN_BRIDGE_TOKEN` and every write needs it in the `X-Fan-Token` header
+(the dashboard asks for it once). Reads stay open.
+
+## Argos (optional)
+
+With `argos_url` set, fan-monitor reads Argos's `GET /api/schedule/status`
+every `argos_poll_sec`. A request in flight, a model loading or a queued
+request counts as busy: the load minimum comes on and steps down come 3x
+slower, so the blower doesn't saw mid-answer. Nothing loaded on this card is
+idle: hold is skipped and steps come every `idle_step_down_sec`.
+`argos_cards` says which Argos card id is this MI50 (`0=card2`); empty means
+every card on this machine. A key with scheduler access `read` goes in
+`ARGOS_API_KEY`. If Argos is down, the GPU's own power and busy % are used.
+
+## Power, clocks and HBM clock (needs the /gpu mount)
+
+`docker-compose.yml` binds the MI50's sysfs dir
+(`/sys/bus/pci/devices/0000:03:00.0`) writable at `/gpu/mi50-03`. Only dirs
+whose PCI id is an MI50/MI60 (0x66a0-0x66af, so both the Radeon VII vBIOS and
+the stock MI50 vBIOS) are touched.
+
+- **`/api/power`** (`power.py`), for Argos's Profiles → Power. `GET` lists
+  each card by PCI address with its cap, allowed range, clock levels and
+  temperatures. `POST {"cards": {"0000:03:00.0": {"cap_w": 150, "sclk_mhz": 1500}}}`
+  sets the cap (`power1_cap`, within min and max) and a top core clock
+  (`manual`, then `pp_dpm_sclk` levels). `null` means stock cap / no limit.
+  A raise is refused while the control temperature is at or above
+  `POWER_GUARD_C` (95) or the loop is in failsafe; a cut always works.
+  `FAN_BRIDGE_POWER_TOKEN`, when set, must come in `X-Power-Token`. Nothing
+  is written at start-up, so the boot-time cap (135 W on codebox, from udev)
+  stays until something asks for another.
+- **Perf on demand** (`perf.py`, `perf_control`): `high` while the GPU is busy,
+  `auto` after `perf_idle_sec` idle; any error goes back to `high`. A card
+  with a clock limit from `/api/power` is left alone until the limit lifts.
+- **MCLK step** (`mclk.py`, `FAN_BRIDGE_MCLK`, off by default): once per
+  start, with the GPU idle, writes `smcPPTable/FreqTableUclk/2` and `/3` to
+  the target MHz for the cards in `FAN_BRIDGE_MCLK_PCI` (matched by PCI
+  address). `pp_table` is backed up to `/data/pp_backup` and written back on
+  any failure. After flashing the stock MI50 vBIOS, `FAN_BRIDGE_MCLK=1000`
+  brings HBM back to 1000 MHz.
 
 ## Thermal guard (optional)
 

@@ -20,6 +20,12 @@ Control model -- one curve, one floor:
   HANDOFF   the next step would land at/below the baseline -> jump straight
             to min_fan_pct, the board is in charge again
 
+Busy/idle come from the GPU's own power and busy %, and, when argos_url is
+set, from Argos (models.py): a request in flight or a model loading is busy
+(load floor on, steps 3x slower); nothing loaded is idle (no hold, steps every
+idle_step_down_sec). The look-ahead lifts the curve by at most max_step_pct,
+and fan_cap_pct (FanCap) caps the floor until it gets hot.
+
 Latency: sensors are read from sysfs (~1 ms) every poll_sec. Fan writes
 (sysfs pwm files, ~1 ms) run on their own thread, so a slow write never
 delays the next sensor read; only the newest requested value is ever sent.
@@ -34,6 +40,7 @@ import config
 import guard as thermal_guard
 import atx_fan
 import mclk
+import models
 import perf
 import sensors
 
@@ -43,6 +50,7 @@ HISTORY_LEN = 900          # one point per second -> 15 min
 PUSH_RETRY_SEC = 5         # back off after a failed fan write
 TREND_WINDOW_SEC = 4       # rise rate is a least-squares slope over this window
 RISING_C_PER_S = 0.15      # above this the hold timer is paused
+BUSY_SLOWDOWN = 3          # step-down interval multiplier while busy
 BASELINE_SETTLE_SEC = 20   # wait this long after a handoff before learning the baseline
 
 state = {
@@ -62,6 +70,9 @@ state = {
     "countdown_sec": 0,        # hold: until first step down; ramp: until next step
     "reason": "",
     "loaded_cards": [],
+    "busy": False,             # the GPU (or Argos) says work is on
+    "idle": False,             # Argos says nothing is loaded and nothing in flight
+    "busy_why": "",
     "dry_run": False,          # no writable fan chip: decisions are shown but not sent
     "latency": None,           # {"detect_to_applied_ms", "write_ms", "pct", "ts"} of the last raise
     "perf_mode": None,
@@ -93,6 +104,7 @@ def get_state_snapshot() -> dict:
         snap["recent_log"] = list(state["recent_log"])
         snap["board"] = dict(state["board"])
     snap["mclk"] = mclk.snapshot()
+    snap["argos"] = models.snapshot()
     return snap
 
 
@@ -126,9 +138,56 @@ def loaded_cards(gpus: list, s: dict) -> list:
             or (g.get("busy_pct") is not None and g["busy_pct"] >= s["load_busy_pct"])]
 
 
-def compute_target(temp_c, loaded: list, s: dict, rate: float = 0.0):
-    """(target %, reason). temp_c is the (predicted) control temperature."""
+def activity(loaded: list, argos: dict) -> tuple:
+    """(busy, idle, why). Argos facts are {} when it is off, stale or unreachable."""
+    why = []
+    if loaded:
+        why.append("load on " + ", ".join(loaded))
+    if argos.get("inflight"):
+        why.append(f"{argos['inflight']} request{'s' if argos['inflight'] != 1 else ''} in flight"
+                   + (f" ({', '.join(argos['apps'])})" if argos.get("apps") else ""))
+    if argos.get("loading"):
+        why.append("loading " + ", ".join(argos["loading"]))
+    if argos.get("queued"):
+        why.append(f"{argos['queued']} waiting for a model")
+    busy = bool(why)
+    idle = bool(argos) and argos.get("idle") and not loaded
+    if idle:
+        why.append("no model loaded")
+    return busy, bool(idle), "; ".join(why)
+
+
+class FanCap:
+    """Holds the floor at fan_cap_pct until the control temperature reaches
+    fan_cap_release_c (or failsafe / lost sensors). Once lifted it stays lifted
+    until the temperature has been under the release point for hold_sec: MI50
+    junction swings 5-10 C every half second under load, and a cap that
+    flipped with every reading kept the fans from ever spinning up."""
+
+    def __init__(self):
+        self.hot_ts = None   # last time the cap was lifted by heat
+
+    def apply(self, desired, phase: str, temp, s: dict, now: float):
+        cap = s.get("fan_cap_pct") or 100
+        if desired is None or cap >= 100:
+            return desired
+        if phase in ("emergency", "failsafe") or temp is None or temp >= s.get("fan_cap_release_c", 98):
+            self.hot_ts = now
+            return desired
+        if self.hot_ts is not None and now - self.hot_ts < s.get("hold_sec", 30):
+            return desired
+        self.hot_ts = None
+        return min(desired, cap)
+
+
+def compute_target(temp_c, loaded: list, s: dict, rate: float = 0.0, now_c=None, why: str = ""):
+    """(target %, reason). temp_c is the (predicted) control temperature,
+    now_c the measured one: the look-ahead lifts the curve by at most
+    max_step_pct above what the measured temperature asks for. loaded: cards
+    (or reasons) that turn the load floor on; why: the busy reason to show."""
     curve = sensors.curve_pct_for_temp(temp_c, s["thresholds"]) if temp_c is not None else 0
+    if now_c is not None and temp_c is not None and temp_c > now_c:
+        curve = min(curve, sensors.curve_pct_for_temp(now_c, s["thresholds"]) + s.get("max_step_pct", 100))
     load = s["load_floor_pct"] if loaded else 0
     raw = max(curve, load)
     q = max(1, s["quantize_pct"])
@@ -137,7 +196,7 @@ def compute_target(temp_c, loaded: list, s: dict, rate: float = 0.0):
     if raw == 0:
         reason = "below curve"
     elif load >= curve:
-        reason = f"load on {', '.join(loaded)}"
+        reason = why or f"load on {', '.join(loaded)}"
     else:
         reason = f"curve at {temp_c:.0f}\u00b0C" + (f", rising {rate:.1f}\u00b0C/s" if rate >= RISING_C_PER_S else "")
     return target, reason
@@ -193,8 +252,11 @@ class FloorController:
         self.held = 0.0
         self.last_step_ts = None
 
-    def decide(self, target: int, now: float, s: dict, rising: bool = False, baseline=None):
-        """Returns (desired floor, phase, countdown_sec)."""
+    def decide(self, target: int, now: float, s: dict, rising: bool = False, baseline=None,
+               busy: bool = False, idle: bool = False):
+        """Returns (desired floor, phase, countdown_sec). busy: steps come
+        BUSY_SLOWDOWN x slower; idle (Argos: nothing loaded): no hold, steps
+        every idle_step_down_sec."""
         lo = s["min_fan_pct"]
         noop = max(lo, baseline or 0)        # a floor at or below this changes nothing
 
@@ -222,17 +284,19 @@ class FloorController:
             self.held += now - self.needed_ts
         self.needed_ts = now
         held = self.held
-        if held < s["hold_sec"]:
-            return self.floor, "hold", round(s["hold_sec"] - held)
+        hold = 0 if idle else s["hold_sec"]
+        if held < hold:
+            return self.floor, "hold", round(hold - held)
 
         # Ramp down; hand straight back to the board once the next step stops mattering.
-        if self.last_step_ts is None or now - self.last_step_ts >= s["step_down_sec"]:
+        every = s.get("idle_step_down_sec", 5) if idle else s["step_down_sec"] * (BUSY_SLOWDOWN if busy else 1)
+        if self.last_step_ts is None or now - self.last_step_ts >= every:
             self.last_step_ts = now
             nxt = max(target, self.floor - s["step_down_pct"])
             if nxt <= noop:
                 return lo, "ramp", 0
-            return nxt, "ramp", round(s["step_down_sec"]) if nxt > target else 0
-        return self.floor, "ramp", round(s["step_down_sec"] - (now - self.last_step_ts))
+            return nxt, "ramp", round(every) if nxt > target else 0
+        return self.floor, "ramp", round(every - (now - self.last_step_ts))
 
 
 class FanWriter:
@@ -281,6 +345,7 @@ def _make_fans():
 
 def run_forever(fans) -> None:
     ctl = FloorController()
+    fan_cap = FanCap()
     trend = Trend()
     perf_ctl = perf.PerfController()
     tguard = thermal_guard.Guard()
@@ -347,6 +412,8 @@ def run_forever(fans) -> None:
         gpus = sensors.get_gpu_sensors()
         temp, card, source = control_temp(gpus, s["mem_offset_c"])
         rate, predicted = 0.0, None
+        loaded = loaded_cards(gpus, s)
+        busy, idle, busy_why = activity(loaded, models.fresh())
 
         if temp is None:
             no_temps += 1
@@ -357,7 +424,7 @@ def run_forever(fans) -> None:
                 _set(gpus=gpus, last_poll_ts=now, last_error=err)
                 time.sleep(s["poll_sec"])
                 continue
-            target, reason, loaded = s["failsafe_fan_pct"], "sensors lost", []
+            target, reason = s["failsafe_fan_pct"], "sensors lost"
         else:
             if no_temps >= s["failsafe_after_polls"]:
                 _log("GPU sensors back.")
@@ -379,8 +446,10 @@ def run_forever(fans) -> None:
             _set(**tguard.state(s))
             rate = trend.add(now, temp)
             predicted = predict(temp, rate, s)
-            loaded = loaded_cards(gpus, s) if s["load_floor_pct"] > 0 else []
-            target, reason = compute_target(predicted, loaded, s, rate)
+            floor_on = [busy_why] if busy and s["load_floor_pct"] > 0 else []
+            target, reason = compute_target(predicted, floor_on, s, rate, now_c=temp, why=busy_why)
+            if busy_why and busy_why not in reason:
+                reason = f"{reason}; {busy_why}"
 
         # Baseline: what the board does on its own with the driven fans. Learned while
         # it is in charge and settled. Fans we don't drive (the CPU fan) don't count.
@@ -401,9 +470,14 @@ def run_forever(fans) -> None:
         # (e.g. idle 49/50 C flicker) it must not stall the step-down.
         curve_start = min((p[0] for p in s["thresholds"]), default=0)
         rising = rate >= RISING_C_PER_S and temp is not None and temp >= curve_start
-        desired, phase, countdown = ctl.decide(target, now, s, rising=rising, baseline=baseline)
+        desired, phase, countdown = ctl.decide(target, now, s, rising=rising, baseline=baseline,
+                                               busy=busy, idle=idle)
         if no_temps >= s["failsafe_after_polls"]:
             phase = "failsafe"
+        capped = fan_cap.apply(desired, phase, temp, s, now)
+        if capped != desired:
+            desired = capped
+            reason = f"{reason}; capped at {capped}%"
 
         if desired != ctl.floor and desired != pending:
             pending = desired
@@ -427,7 +501,7 @@ def run_forever(fans) -> None:
                 target_pct=target, floor_pct=ctl.floor, pending_pct=pending,
                 baseline_pct=baseline, baseline_source=b_src,
                 phase=phase, countdown_sec=countdown, reason=reason,
-                loaded_cards=loaded, last_poll_ts=now,
+                loaded_cards=loaded, busy=busy, idle=idle, busy_why=busy_why, last_poll_ts=now,
                 last_error=None if temp is not None else state["last_error"],
             )
         time.sleep(s["poll_sec"])
@@ -471,5 +545,6 @@ def start_background_thread() -> threading.Thread:
     t.start()
     if fans is not None:
         threading.Thread(target=_supervise, args=(_fan_poller, fans), daemon=True, name="fan-poller").start()
+    threading.Thread(target=_supervise, args=(models.run_forever, _log), daemon=True, name="argos").start()
     mclk.start_thread(_log)
     return t

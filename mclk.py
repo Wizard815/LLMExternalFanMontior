@@ -70,7 +70,7 @@ def _cards():
 def top_mclk(dev):
     """Top pp_dpm_mclk state in MHz, e.g. '2: 1180Mhz *' -> 1180."""
     last = _read(os.path.join(dev, "pp_dpm_mclk")).strip().splitlines()[-1]
-    return int(last.split(":")[1].strip().split("Mhz")[0])
+    return int(last.split(":")[1].strip().lower().split("mhz")[0])   # "Mhz" or "MHz" by kernel
 
 
 def _idle(dev):

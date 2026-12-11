@@ -110,6 +110,7 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
 .chip.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .chip .x { opacity: .6; padding-left: 4px; } .chip .x:hover { opacity: 1; }
 .chip.ghost { border-style: dashed; color: var(--text-2); }
+.field input[type=text], .field select { font: inherit; width: 100%; min-width: 0; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
 .tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-2); }
 </style>
 </head>
@@ -172,6 +173,19 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
     <div style="margin-top:8px"><button id="resetCurve">Reset curve</button></div>
   </div>
 
+  <div class="grid g2 section">
+    <div class="card">
+      <h2>Models (Argos) <span class="tag" id="argosTag" style="text-transform:none;letter-spacing:0;margin-left:4px">off</span></h2>
+      <div id="argosBody" class="muted">Off. Set the Argos address under Behaviour → Argos to let fan-monitor see models load, run and unload.</div>
+      <p class="help">Optional. While a request is in flight or a model is loading, the fans don't step down mid-answer (steps come 3x slower) and the load minimum spins them up early. With nothing loaded they come down quickly. Without Argos, the GPU's own power and busy % are used.</p>
+    </div>
+    <div class="card">
+      <h2>Power and clocks</h2>
+      <div id="power" class="muted">Reading…</div>
+      <p class="help">Per-card power cap and top core clock, set by Argos (Profiles → Power) through <code>/api/power</code>. A raise is refused while a GPU is at or above the guard temperature or the sensors are lost; a cut always works. Nothing here survives a reboot: the boot-time cap comes back.</p>
+    </div>
+  </div>
+
   <div class="card section">
     <h2>Behaviour</h2>
     <div class="settings" id="settings"></div>
@@ -195,13 +209,23 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const fmt = (v, d = 0) => v == null ? '--' : Number(v).toFixed(d);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let S = null, ST = null, hist = [], lastHistTs = 0, dragging = null;
-const DEFAULT_CURVE = [[60,15],[70,25],[78,35],[84,50],[90,70],[96,100]];
+const DEFAULT_CURVE = [[50,60],[60,70],[67,80],[73,90],[78,100],[85,100]];   // config.DEFAULT_CURVE
 const T_MIN = 30, T_MAX = 110;
 
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 1600); }
-async function api(path, body) {
-  const r = await fetch(path, body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
+// FAN_BRIDGE_TOKEN on the server: changes need it. Asked for once, kept in this browser.
+function fanToken() { try { return localStorage.getItem('fanToken') || ''; } catch (e) { return ''; } }
+function keepFanToken(t) { try { t ? localStorage.setItem('fanToken', t) : localStorage.removeItem('fanToken'); } catch (e) {} }
+async function api(path, body, again = true) {
+  const headers = {'Content-Type': 'application/json'};
+  if (fanToken()) headers['X-Fan-Token'] = fanToken();
+  const r = await fetch(path, body ? {method: 'POST', headers, body: JSON.stringify(body)} : {});
   const j = await r.json();
+  if (r.status === 401 && j.token && again) {
+    const t = (prompt('Fan Monitor needs its token to change settings (FAN_BRIDGE_TOKEN in docker-compose.yml):') || '').trim();
+    if (t) { keepFanToken(t); return api(path, body, false); }
+  }
+  if (r.status === 401 && j.token) keepFanToken('');
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
@@ -213,11 +237,15 @@ async function saveSettings(partial, msg = 'Saved') {
 // ---------- settings form ----------
 const FIELDS = [
   ['Taking over', 'Load raises the minimum the moment a GPU gets busy, before the heat arrives. Look-ahead uses how fast the temperature is climbing to act early.', [
-    ['load_floor_pct', 'Load minimum', '%'], ['load_power_w', 'Power at or above', 'W'], ['load_busy_pct', 'Or busy at or above', '%'], ['predict_sec', 'Look ahead', 's']]],
+    ['load_floor_pct', 'Load minimum', '%'], ['load_power_w', 'Power at or above', 'W'], ['load_busy_pct', 'Or busy at or above', '%'], ['predict_sec', 'Look ahead', 's'], ['max_step_pct', 'Look-ahead adds at most', '%']]],
   ['Handing back', 'Hold first (the timer waits while temps are still rising), then step down. Below what the board already runs, control goes straight back to the board.', [
-    ['hold_sec', 'Hold before stepping', 's'], ['step_down_pct', 'Step size', '%'], ['step_down_sec', 'Every', 's'], ['min_fan_pct', 'Idle minimum', '%'], ['board_baseline_pct', 'Board on its own (0 = learn)', '%']]],
+    ['hold_sec', 'Hold before stepping', 's'], ['step_down_pct', 'Step size', '%'], ['step_down_sec', 'Every', 's'], ['idle_step_down_sec', 'Every, when idle', 's'], ['min_fan_pct', 'Idle minimum', '%'], ['board_baseline_pct', 'Board on its own (0 = learn)', '%']]],
   ['Safety', 'HBM runs out of headroom before junction (~94 vs ~105 °C), so it counts as this much hotter.', [
     ['mem_offset_c', 'HBM offset', '°C'], ['failsafe_fan_pct', 'Sensors lost →', '%'], ['failsafe_after_polls', 'After missed polls', ''], ['quantize_pct', 'Round up to', '%']]],
+  ['Fan cap', 'The highest minimum fan-monitor asks for, whatever the curve says (100 = no cap). At or above “Lifted at” (control temperature) or with the sensors lost the cap is lifted, and stays lifted for the hold time. The board can still run the shared fans higher on its own.', [
+    ['fan_cap_pct', 'Never ask above', '%'], ['fan_cap_release_c', 'Lifted at', '°C']]],
+  ['Argos (optional)', 'Address of Argos (or llama-swap), e.g. http://192.168.20.5:8081. Argos cards: which of Argos’s cards is this MI50, as "0=card2" or "0"; empty = every card on this machine. Models: only used when Argos’s VRAM pool is off, a comma list of name fragments. A key with scheduler access "read" goes in the ARGOS_API_KEY env var.', [
+    ['argos_url', 'Address', 'text'], ['argos_cards', 'Argos cards = MI50', 'text'], ['argos_models', 'Models (no pool)', 'text'], ['argos_poll_sec', 'Check every', 's']]],
   ['GPU perf on demand', 'Locks clocks high while the GPUs are in use, back to auto after the idle time. Needs the writable sysfs mounts.', [
     ['perf_control', 'Enabled', 'bool'], ['perf_idle_sec', 'Idle before auto', 's'], ['perf_busy_pct', 'Active: busy ≥', '%'], ['perf_power_w', 'or power ≥', 'W']]],
   ['Polling', 'GPU reads are ~1 ms, so fast polling is cheap. Fan writes run on their own thread and never delay a read.', [['poll_sec', 'GPU sensors every', 's'], ['fan_poll_sec', 'Fan readback every', 's']]],
@@ -228,7 +256,11 @@ function buildSettings() {
     const box = document.createElement('div');
     box.innerHTML = `<div style="font-weight:600;margin-bottom:4px">${title}</div>`;
     for (const [key, label, unit] of fields) {
-      if (unit === 'bool') {
+      if (unit === 'text') {
+        const d = document.createElement('label'); d.className = 'field';
+        d.innerHTML = `<span>${label}</span><input type="text" data-k="${key}" data-t="text" spellcheck="false">`;
+        box.appendChild(d);
+      } else if (unit === 'bool') {
         const l = document.createElement('label'); l.className = 'switch';
         l.innerHTML = `<input type="checkbox" data-k="${key}"> ${label}`;
         box.appendChild(l);
@@ -243,7 +275,8 @@ function buildSettings() {
   }
   root.addEventListener('change', e => {
     const k = e.target.dataset.k; if (!k) return;
-    const v = e.target.type === 'checkbox' ? e.target.checked : (e.target.value === '' ? null : Number(e.target.value));
+    const v = e.target.type === 'checkbox' ? e.target.checked : e.target.dataset.t === 'text' ? e.target.value.trim()
+      : (e.target.value === '' ? null : Number(e.target.value));
     saveSettings({[k]: v});
   });
 }
@@ -324,15 +357,54 @@ function renderStatus() {
     const t = (name, v, w, c, max) => `<div class="row"><span class="k">${name}</span><span>${fmt(v, 1)} °C</span></div><div class="bar t ${tempClass(v, w, c)}"><i style="width:${v == null ? 0 : clamp((v - 25) / (max - 25) * 100, 0, 100)}%"></i></div>`;
     return `<div class="card"><div class="gpu-head"><b>${esc(g.card)}</b><span class="tag">${loaded ? 'under load' : 'idle'}${g.pci ? ' · ' + esc(g.pci) : ''}</span></div>
       ${t('Junction', g.junction_c, 85, 98, 105)}${t('HBM', g.memory_c, 80, 90, 95)}${t('Edge', g.edge_c, 75, 88, 100)}
+      ${(((st.argos || {}).per_card || {})[g.card] || []).map(m => `<div class="row"><span class="k">Argos</span><span>${esc(m.model)} <span class="tag">${esc(m.state === 'starting' ? 'loading' : m.busy ? 'answering' + (m.apps && m.apps.length ? ' for ' + m.apps.join(', ') : '') : m.state)}</span></span></div>`).join('')}
       <div class="row"><span class="k">Power</span><span>${fmt(g.power_w)} W</span></div>
       <div class="row"><span class="k">Busy</span><span>${fmt(g.busy_pct)} %</span></div>
       <div class="row"><span class="k">Memory clock (now / top)</span><span>${fmt(g.mclk_mhz)} / ${fmt(g.mclk_top_mhz)} MHz</span></div></div>`;
   }).join('') || '<div class="card muted">No GPU sensors read.</div>';
 
+  renderArgos(st.argos || {});
   $('log').textContent = (st.recent_log || []).slice().reverse().join('\n');
   const perf = st.perf_mode ? `GPU perf: ${st.perf_mode}` + (st.perf_mode === 'high' && S.perf_control ? ` (${st.perf_idle_remaining_sec}s to auto)` : '') : '';
   const m = st.mclk || {};
   $('mclk').textContent = [perf, `MCLK step: ${m.target ? m.target + ' MHz, ' : 'off, '}${m.status || ''}`].filter(Boolean).join(' · ');
+}
+
+function renderArgos(a) {
+  const tag = $('argosTag'), body = $('argosBody');
+  if (!a.enabled) { tag.textContent = 'off'; return; }
+  tag.textContent = a.ok ? (a.busy ? 'busy' : a.idle ? 'nothing loaded' : 'loaded, waiting') : 'unreachable';
+  if (!a.ok) { body.className = 'err'; body.textContent = `Can't read Argos: ${a.error || '?'}. Using the GPU's own load readings meanwhile.`; return; }
+  body.className = '';
+  const rows = (a.models || []).map(m => `<div class="row"><span>${esc(m.model)}${m.cards && m.cards.length ? ` <span class="muted">card ${esc(m.cards.join(', '))}</span>` : ''}</span><span class="tag">${esc(m.state === 'starting' ? 'loading' : m.state)}${(a.inflight_models || []).includes(m.model) ? ' · answering' + (m.apps && m.apps.length ? ' for ' + esc(m.apps.join(', ')) : '') : ''}</span></div>`).join('');
+  const what = a.busy ? 'Work on: the fans won\'t step down mid-answer' + (S.load_floor_pct ? ` and stay at ${S.load_floor_pct}% or more` : '') + '.'
+    : a.idle ? 'Nothing loaded: the fans come down quickly.' : 'Loaded, no requests: normal step-down.';
+  body.innerHTML = (rows || '<div class="muted">No model loaded' + (S.argos_models ? ' that matches "' + esc(S.argos_models) + '"' : '') + '.</div>') +
+    `<div class="sub">${a.inflight || 0} request${a.inflight === 1 ? '' : 's'} in flight${a.apps && a.apps.length ? ' (' + esc(a.apps.join(', ')) + ')' : ''}` +
+    `${a.loading && a.loading.length ? ' · loading ' + esc(a.loading.join(', ')) : ''}${a.queued ? ' · ' + a.queued + ' waiting for a model' : ''}` +
+    `${a.has_inflight_api === false ? ' (this server has no /api/inflight: only loading counts)' : ''} · ${what}` +
+    `${a.source === 'running' ? '<br><span class="muted">Older Argos: no /api/schedule/status, so no per-card view.</span>' : ''}</div>`;
+}
+
+let lastPowerTs = 0;
+async function renderPower() {
+  if (Date.now() - lastPowerTs < 5000) return;
+  lastPowerTs = Date.now();
+  let d;
+  try { d = await api('/api/power'); } catch (e) { $('power').className = 'err'; $('power').textContent = 'Can\'t read /api/power: ' + e.message; return; }
+  const box = $('power');
+  if (!(d.cards || []).length) {
+    box.className = 'muted';
+    box.textContent = 'No writable MI50 mounted at /gpu (see docker-compose.yml), so power cap, perf on demand and the MCLK step are off.';
+    return;
+  }
+  box.className = '';
+  box.innerHTML = d.cards.map(c => `<div class="gpu-head"><b>${esc(c.card)}</b><span class="tag">${esc(c.pci)}</span></div>
+    <div class="row"><span class="k">Power cap (range)</span><span>${fmt(c.cap_w)} W (${fmt(c.cap_min_w)}–${fmt(c.cap_max_w)} W)</span></div>
+    <div class="row"><span class="k">Power now</span><span>${fmt(c.power_w)} W</span></div>
+    <div class="row"><span class="k">Core clock now</span><span>${fmt(c.sclk_mhz)} MHz${c.sclk_limit_mhz ? ' · limited to ' + c.sclk_limit_mhz + ' MHz' : ''}</span></div>
+    <div class="row"><span class="k">Perf level</span><span>${esc(c.perf_level || '--')}</span></div>`).join('') +
+    `<div class="sub">Raises refused at ${fmt(d.guard_c)} °C or more.</div>`;
 }
 
 // ---------- time-series charts (one y-axis each) ----------
@@ -471,7 +543,7 @@ async function tick() {
     const h = await api('/api/history?since=' + lastHistTs);
     if (h.history.length) { hist.push(...h.history); lastHistTs = hist[hist.length - 1][0]; }
     const cut = Date.now() / 1000 - 900; while (hist.length && hist[0][0] < cut) hist.shift();
-    fillSettings(); renderPresets(); renderStatus(); renderCharts(); if (dragging === null) renderCurve();
+    fillSettings(); renderPresets(); renderStatus(); renderPower(); renderCharts(); if (dragging === null) renderCurve();
   } catch (e) {
     $('phaseText').textContent = 'Dashboard lost connection'; $('phaseDot').className = 'dot crit';
   }

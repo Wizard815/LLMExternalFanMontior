@@ -44,9 +44,19 @@ services:
       - ATX_OWNED_FANS=3
       - ATX_OWNED_MIN_PCT=30
       - ATX_AMBIENT_LABEL=System
-      # Optional memory clock step at container start (mclk.py), off by default.
+      # Optional memory clock step at container start (mclk.py), off by default. Matched by PCI
+      # address, not card number or PCI id, so it still finds the MI50 after a vBIOS flash.
+      # After flashing the stock MI50 vBIOS: FAN_BRIDGE_MCLK=1000 brings HBM back to 1000 MHz.
       - FAN_BRIDGE_MCLK=off
-      - FAN_BRIDGE_MCLK_PCI=
+      - FAN_BRIDGE_MCLK_PCI=0000:03:00.0
+      # Power cap API (/api/power, for Argos -> Profiles -> Power). Needs the writable /gpu
+      # mount below. Set a token to require X-Power-Token. Raises are refused at POWER_GUARD_C.
+      - FAN_BRIDGE_POWER_TOKEN=
+      - POWER_GUARD_C=95
+      # Needed to change anything (settings, presets, power) once set; sent as X-Fan-Token.
+      - FAN_BRIDGE_TOKEN=
+      # Optional Argos key with scheduler access "read" (only if argos_url is set and Argos needs one).
+      - ARGOS_API_KEY=
       # Thermal guard (guard.py, off until guard_enabled is set on the dashboard or
       # in settings.json): at guard_limit_c it restarts/stops guard_containers
       # (e.g. llama-rocm) through the restart-only proxy below.
@@ -60,8 +70,12 @@ services:
       - type: bind
         source: /sys/devices/platform/nct6687.2592
         target: /fanchip
+      # The MI50's sysfs device dir, writable, for perf on demand (power_dpm_force_performance_level),
+      # the power API (hwmon power1_cap, pp_dpm_sclk) and the MCLK step (pp_table). perf.py, power.py
+      # and mclk.py only touch dirs whose PCI id is an MI50/MI60 (0x66a0-0x66af, Radeon VII vBIOS
+      # included). The T400 (0000:06:00.0) is not mounted.
+      - type: bind
+        source: /sys/bus/pci/devices/0000:03:00.0
+        target: /gpu/mi50-03
       - /var/run/docker.sock:/var/run/docker.sock   # only the gate inside uses it
 
-  # Restart-only Docker API for the thermal guard: POST
-  # /containers/<name>/(stop|restart|kill) and nothing else - no listing, no
-  # create, no exec, no images. Not published; only fan-monitor can reach it.
