@@ -112,3 +112,18 @@ def test_owned_channel_removed_from_shared_list():
     root, d = fake_chip(OWNED_BOARD)
     c = atx_fan.AtxFanController(hwmon_dir=d, channels=[2, 4], owned=[2])
     assert c.channels == [4] and c.owned == [2]
+
+
+def test_split_floors_gpu_blower_and_system_fans():
+    """Assist on: the blower (owned ch3) follows the GPU floor, the case fans
+    (shared 4, 6) get the assist floor or go back to the board at 0."""
+    root, d = fake_chip(BOARD)
+    c = atx_fan.AtxFanController(hwmon_dir=d, channels=[4, 6], owned=[3], owned_min_pct=30)
+    assert c.set_floors(100, 0)
+    assert read(d, "pwm3") == "255" and read(d, "pwm3_enable") == "1"
+    assert read(d, "pwm4_enable") == "2" and read(d, "pwm6_enable") == "2"     # board keeps the case fans
+    assert c.set_floors(100, 80)
+    assert read(d, "pwm4") == "204" and read(d, "pwm4_enable") == "1"
+    assert c.read_status()["owned_pct"] == 100
+    assert c.set_floors(0, 0)
+    assert read(d, "pwm3") == "76" and read(d, "pwm4_enable") == "2"          # blower idles at 30%, never board

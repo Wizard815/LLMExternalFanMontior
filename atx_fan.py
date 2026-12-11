@@ -137,10 +137,16 @@ class AtxFanController:
         return _read(self._p(ch, "_enable")) == MANUAL
 
     def set_fan_floor_pct(self, pct: int) -> bool:
-        pct = int(pct)
+        """One floor for every fan (assist off)."""
+        return self.set_floors(pct, pct)
+
+    def set_floors(self, gpu_pct: int, system_pct: int) -> bool:
+        """Owned (GPU) fans at max(gpu_pct, ATX_OWNED_MIN_PCT); shared (system)
+        fans raised to system_pct above the board, or handed back at 0."""
+        pct = int(system_pct)
         try:
             with self._lock:
-                self._set_owned(pct)
+                self._set_owned(int(gpu_pct))
                 for ch in self.channels:
                     if pct <= 0:
                         if self._manual(ch):
@@ -154,7 +160,7 @@ class AtxFanController:
                     _write(self._p(ch), max(pct_to_pwm(pct), self._board_pwm.get(ch, 0)))
             return True
         except OSError as e:
-            log(f"ERROR setting fan floor {pct}%: {e}")
+            log(f"ERROR setting fan floors {gpu_pct}% / {system_pct}%: {e}")
             return False
 
     def release(self) -> None:
@@ -170,7 +176,7 @@ class AtxFanController:
     def read_status(self) -> dict:
         """{"fans": [{"name", "pct", "rpm", "health", "mode", "driven"}], "floor_pct", "ambient_c"}
         Lists every fan that spins or is driven; pct is the PWM duty."""
-        fans, floor = [], 0
+        fans, floor, owned_pct = [], 0, None
         for inp in sorted(glob.glob(os.path.join(self.dir, "fan*_input")),
                           key=lambda p: int(os.path.basename(p)[3:].split("_")[0])):
             ch = int(os.path.basename(inp)[3:].split("_")[0])
@@ -194,6 +200,8 @@ class AtxFanController:
             })
             if driven and manual and pct is not None:
                 floor = max(floor, pct)
+            if owned and pct is not None:
+                owned_pct = pct if owned_pct is None else max(owned_pct, pct)
         ambient = None
         for lab in glob.glob(os.path.join(self.dir, "temp*_label")):
             if _read(lab) == self.ambient_label:
@@ -201,4 +209,4 @@ class AtxFanController:
                 if v and v.lstrip("-").isdigit():
                     ambient = int(v) / 1000
                 break
-        return {"fans": fans, "floor_pct": floor, "ambient_c": ambient}
+        return {"fans": fans, "floor_pct": floor, "owned_pct": owned_pct, "ambient_c": ambient}

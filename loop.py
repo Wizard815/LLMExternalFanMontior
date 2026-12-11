@@ -36,9 +36,13 @@ import queue
 import threading
 import time
 
+import assist
 import config
+import evidence
 import guard as thermal_guard
 import atx_fan
+import heat
+import power
 import mclk
 import models
 import perf
@@ -75,6 +79,11 @@ state = {
     "busy_why": "",
     "dry_run": False,          # no writable fan chip: decisions are shown but not sent
     "latency": None,           # {"detect_to_applied_ms", "write_ms", "pct", "ts"} of the last raise
+    "assist_pct": None,        # system (shared) fans' floor when assist is on
+    "assist_phase": "off",     # off | ready | assist | curve | hold | ramp
+    "assist_why": "",
+    "gpu_fan_pct": None,       # what the GPU (owned) fans run at
+    "heat": {},
     "perf_mode": None,
     "perf_idle_remaining_sec": 0,
     "board": {"fans": [], "floor_pct": None, "ambient_c": None, "ts": None, "error": None},
@@ -309,9 +318,10 @@ class FanWriter:
         self._want = None
         self._cv = threading.Condition()
 
-    def request(self, pct: int, detect_ts) -> None:
+    def request(self, pct: int, detect_ts, system_pct=None) -> None:
+        """pct: GPU fan floor; system_pct: system fan floor (None = same as pct)."""
         with self._cv:
-            self._want = (pct, detect_ts, time.time())
+            self._want = (pct, pct if system_pct is None else system_pct, detect_ts, time.time())
             self._cv.notify()
 
     def run(self) -> None:
@@ -319,12 +329,12 @@ class FanWriter:
             with self._cv:
                 while self._want is None:
                     self._cv.wait()
-                pct, detect_ts, req_ts = self._want
+                pct, sys_pct, detect_ts, req_ts = self._want
                 self._want = None
             t0 = time.time()
-            ok = True if self.fans is None else self.fans.set_fan_floor_pct(pct)
+            ok = True if self.fans is None else self.fans.set_floors(pct, sys_pct)
             t1 = time.time()
-            self.results.put({"pct": pct, "ok": ok, "detect_ts": detect_ts, "t0": t0, "t1": t1})
+            self.results.put({"pct": pct, "sys": sys_pct, "ok": ok, "detect_ts": detect_ts, "t0": t0, "t1": t1})
             if ok:
                 _fan_wake.set()
             else:
@@ -349,11 +359,17 @@ def run_forever(fans) -> None:
     trend = Trend()
     perf_ctl = perf.PerfController()
     tguard = thermal_guard.Guard()
+    heat_ctl = heat.HeatEase()
+    heat_state = {}
+    asst = assist.Assist()
+    sys_applied = None          # system fan floor last written (assist on)
+    owned_min = fans.owned_min_pct if fans is not None else 0
+    has_owned = fans is None or bool(fans.owned)
     writer = FanWriter(fans)
     threading.Thread(target=_supervise, args=(writer.run,), daemon=True, name="fan-writer").start()
     no_temps = 0
     last_phase = None
-    pending = None              # pct requested from the writer, not yet answered
+    pending = None              # (gpu pct, system pct) requested from the writer, not yet answered
     last_change_ts = time.time()
     learned_baseline = None
     last_hist_ts = 0.0
@@ -362,7 +378,9 @@ def run_forever(fans) -> None:
     # Adopt whatever floor the fans already have (e.g. left by a restart), then hold/ramp it down normally.
     if fans is not None:
         try:
-            found = fans.read_status().get("floor_pct")
+            st0 = fans.read_status()
+            tiers0 = config.load()["assist_enabled"] and fans.owned
+            found = st0.get("owned_pct") if tiers0 else st0.get("floor_pct")
             if found is not None:
                 ctl.adopt(int(found), time.time())
                 _log(f"Fans are currently held at {found}%.")
@@ -379,14 +397,20 @@ def run_forever(fans) -> None:
                 r = writer.results.get_nowait()
             except queue.Empty:
                 break
-            if r["pct"] == pending:
+            if (r["pct"], r["sys"]) == pending:
                 pending = None
             if not r["ok"]:
                 _log(f"Setting fan minimum to {r['pct']}% failed; retrying in {PUSH_RETRY_SEC}s.")
                 continue
             old = ctl.floor
             ctl.commit(r["pct"])
+            if r["sys"] != sys_applied and r["pct"] != r["sys"]:
+                _log(f"System fans \u2192 {r['sys']}% ({state['assist_why'] or 'handed back'})." if r["sys"]
+                     else "System fans handed back to the board.")
+            sys_applied = r["sys"]
             last_change_ts = r["t1"]
+            if r["pct"] == old:
+                continue                 # only the system fans changed
             write_ms = round((r["t1"] - r["t0"]) * 1000)
             if old is None or r["pct"] > old:
                 lat = {"pct": r["pct"], "write_ms": write_ms, "ts": r["t1"],
@@ -461,7 +485,12 @@ def run_forever(fans) -> None:
                 and board_st["ts"] - last_change_ts > BASELINE_SETTLE_SEC
                 and ((ctl.floor or 0) <= s["min_fan_pct"] or min(fan_pcts) > (ctl.floor or 0) + 2)):
             learned_baseline = min(fan_pcts)
-        if s["board_baseline_pct"]:
+        tiers = s["assist_enabled"] and has_owned
+        if tiers:
+            # Tiers: the floor drives only the GPU (owned) fans; the board never runs
+            # them, so their own idle duty is the baseline.
+            baseline, b_src = owned_min, "GPU fan idle"
+        elif s["board_baseline_pct"]:
             baseline, b_src = s["board_baseline_pct"], "set"
         else:
             baseline, b_src = learned_baseline, ("learned" if learned_baseline is not None else None)
@@ -479,9 +508,39 @@ def run_forever(fans) -> None:
             desired = capped
             reason = f"{reason}; capped at {capped}%"
 
-        if desired != ctl.floor and desired != pending:
-            pending = desired
-            writer.request(desired, ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None)
+        gpu_fan = max(desired if desired is not None else 0, owned_min) if has_owned else desired
+        if tiers:
+            sys_want, a_phase, a_why = asst.decide(temp, gpu_fan, now, s, failsafe=phase == "failsafe")
+        else:
+            asst.decide(None, None, now, {**s, "assist_enabled": False})
+            sys_want, a_phase, a_why = desired, "off", ""
+        want = (desired, sys_want)
+        if want != (ctl.floor, sys_applied) and want != pending:
+            pending = want
+            writer.request(desired, ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None, sys_want)
+
+        if temp is not None:
+            try:
+                # "The fans can't keep up": every fan we drive is already at 100 %.
+                maxed = assist.fans_maxed(gpu_fan, sys_want if tiers else None, {**s, "assist_enabled": tiers})
+                heat_state = heat_ctl.update(gpus, s, now, maxed, busy, _log)
+            except Exception as e:
+                _log(f"Heat ease error: {e}")
+
+        if s.get("evidence_enabled"):
+            try:
+                if now - evidence._last_sample >= s["evidence_sec"]:
+                    with _lock:
+                        board_fans = [{"name": f.get("name"), "pct": f.get("pct"), "rpm": f.get("rpm")}
+                                      for f in state["board"].get("fans", [])]
+                    evidence.sample(now, gpus, power.cards(), heat_state.get("heat"), {
+                        "control_c": round(temp, 1) if temp is not None else None,
+                        "floor": ctl.floor, "pending": pending, "want": desired, "phase": phase,
+                        "gpu_fan": gpu_fan, "assist": sys_want if tiers else None, "assist_phase": a_phase,
+                        "cap_lifted": fan_cap.hot_ts is not None, "board": board_fans,
+                        "reason": reason}, models.fresh(), s["evidence_sec"])
+            except Exception as e:
+                _log(f"Evidence sample error: {e}")
 
         if phase != last_phase and phase == "hold" and last_phase not in (None, "starting"):
             _log(f"Need dropped to {target}%: holding {ctl.floor}% for {s['hold_sec']:.0f}s"
@@ -502,6 +561,8 @@ def run_forever(fans) -> None:
                 baseline_pct=baseline, baseline_source=b_src,
                 phase=phase, countdown_sec=countdown, reason=reason,
                 loaded_cards=loaded, busy=busy, idle=idle, busy_why=busy_why, last_poll_ts=now,
+                gpu_fan_pct=gpu_fan, assist_pct=sys_want if tiers else None, assist_phase=a_phase,
+                assist_why=a_why, heat=heat_state.get("heat", {}),
                 last_error=None if temp is not None else state["last_error"],
             )
         time.sleep(s["poll_sec"])

@@ -87,6 +87,15 @@ def render(st: dict) -> str:
     o.add("fanbridge_baseline_fan_percent", "What the board runs the shared fans at on its own.", g_,
           st.get("baseline_pct"))
 
+    o.add("fanbridge_gpu_fan_percent", "GPU (owned) fan floor.", g_, st.get("gpu_fan_pct"))
+    if st.get("assist_phase") not in (None, "off"):
+        o.add("fanbridge_assist_fan_percent", "System fan floor from assist (0 = with the board).", g_,
+              st.get("assist_pct"))
+        o.add("fanbridge_assist_engaged", "1 while the system fans are assisting.", g_, bool(st.get("assist_pct")))
+    for pci, h in (st.get("heat") or {}).items():
+        o.add("fanbridge_heat_ease_level", "Heat ease level (0 normal, 1 unpinned, 2 no top HBM state).", g_,
+              h.get("level"), {"pci": pci})
+
     phase = st.get("phase")
     for p in PHASES:
         o.add("fanbridge_phase", "1 for the current control phase.", g_, p == phase, {"phase": p})

@@ -12,6 +12,11 @@ LOG_PREFIX = "[fan-monitor]"
 
 def log(msg: str) -> None:
     print(f"{LOG_PREFIX} {msg}", flush=True)
+    try:
+        import evidence
+        evidence.event(msg)
+    except Exception:
+        pass
 
 # ---------------------------------------------------------------------------
 # Temperature reading

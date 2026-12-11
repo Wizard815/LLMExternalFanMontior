@@ -14,6 +14,8 @@ import json
 import os
 import threading
 
+import assist
+
 SETTINGS_PATH = os.environ.get("SETTINGS_PATH", "/data/settings.json")
 
 CURVE_TEMP_MIN = 30
@@ -106,10 +108,30 @@ DEFAULTS = {
 
     # Thermal guard (guard.py): restart/stop listed containers at a junction limit.
     "guard_enabled": False,
-    "guard_limit_c": 95,
+    "guard_limit_c": 98,         # after the fans (and assist) and heat ease have had their go
     "guard_cooldown_sec": 60,
     "guard_action": "restart",   # "restart" or "stop"
     "guard_containers": [],      # container names, e.g. ["quartz", "llaminar", "maya"]
+    "guard_memory_c": 93,        # HBM limit for the guard (MI50 HBM crit is 94)
+
+    # Heat ease (heat.py): unpin clocks, then drop the top HBM state, on a card
+    # the fans cannot keep cool; put back after heat_relax_sec cool under load.
+    # "Can't keep cool" = every fan fan-monitor drives is already at 100%.
+    "heat_enabled": True,
+    "heat_junction_c": 97,
+    "heat_memory_c": 90,
+    "heat_hard_junction_c": 102,
+    "heat_hard_memory_c": 92,
+    "heat_after_sec": 8,
+    "heat_relax_junction_c": 88,
+    "heat_relax_memory_c": 84,
+    "heat_relax_sec": 120,
+
+    # Evidence (evidence.py): sensor/fan/Argos snapshots and the event log on
+    # /data, fsynced, so they survive a crash or reboot.
+    "evidence_enabled": True,
+    "evidence_sec": 2,
+    "evidence_keep_days": 30,
 
     # Optional: watch Argos (models.py) for models loading, running and
     # unloading, and requests in flight. Empty URL = off. The API key, if
@@ -126,8 +148,11 @@ DEFAULTS = {
     "presets": {},               # user presets: name -> {PRESET_KEYS}
 }
 
+DEFAULTS.update(assist.DEFAULTS)   # system fan assist (assist.py)
+
 # key -> (type, min, max). None bounds = unbounded.
 SCHEMA = {
+    **assist.SCHEMA,
     "load_power_w": (float, 0, 400),
     "load_busy_pct": (float, 0, 100),
     "load_floor_pct": (int, 0, 100),
@@ -158,6 +183,19 @@ SCHEMA = {
     "guard_enabled": (bool, None, None),
     "guard_limit_c": (float, 60, 110),
     "guard_cooldown_sec": (float, 10, 3600),
+    "guard_memory_c": (float, 60, 110),
+    "heat_enabled": (bool, None, None),
+    "heat_junction_c": (float, 70, 110),
+    "heat_memory_c": (float, 60, 100),
+    "heat_hard_junction_c": (float, 70, 110),
+    "heat_hard_memory_c": (float, 60, 100),
+    "heat_after_sec": (float, 1, 120),
+    "heat_relax_junction_c": (float, 50, 105),
+    "heat_relax_memory_c": (float, 50, 100),
+    "heat_relax_sec": (float, 10, 3600),
+    "evidence_enabled": (bool, None, None),
+    "evidence_sec": (float, 0.5, 60),
+    "evidence_keep_days": (int, 1, 365),
     "paused": (bool, None, None),
 }
 
@@ -237,7 +275,7 @@ def _normalize(data: dict) -> dict:
     for k, v in data.items():
         if k in _OBSOLETE:
             continue
-        if k == "thresholds":
+        if k in ("thresholds", "system_thresholds"):
             try:
                 out[k] = clean_curve(v)
             except (ValueError, TypeError, IndexError):
@@ -260,6 +298,15 @@ def _normalize(data: dict) -> dict:
             except (ValueError, TypeError):
                 pass
     return out
+
+
+def _fix_order(d: dict) -> dict:
+    """Assist temperatures in order: release < start < full."""
+    if d["assist_full_c"] <= d["assist_start_c"]:
+        d["assist_full_c"] = d["assist_start_c"] + 1
+    if d["assist_release_c"] >= d["assist_start_c"]:
+        d["assist_release_c"] = d["assist_start_c"] - 1
+    return d
 
 
 def _clean_preset(p: dict) -> dict:
@@ -304,7 +351,7 @@ def _load_locked() -> dict:
             raw = json.load(f)
     except (OSError, json.JSONDecodeError):
         raw = _cache["data"] or {}
-    data = _normalize(raw)
+    data = _fix_order(_normalize(raw))
     if data != raw:
         _write(data)
     else:
@@ -324,12 +371,13 @@ def save(partial: dict) -> dict:
     with _lock:
         current = copy.deepcopy(_load_locked())
         for k, v in partial.items():
-            if k == "thresholds":
+            if k in ("thresholds", "system_thresholds"):
                 current[k] = clean_curve(v)
             elif k in ("guard_containers", "guard_action"):
                 current[k] = _special(k, v)[1]
             elif k in SCHEMA:
                 current[k] = _coerce(k, v)
+        _fix_order(current)
         _write(current)
         return copy.deepcopy(current)
 

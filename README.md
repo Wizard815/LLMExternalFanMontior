@@ -150,10 +150,39 @@ the stock MI50 vBIOS) are touched.
   any failure. After flashing the stock MI50 vBIOS, `FAN_BRIDGE_MCLK=1000`
   brings HBM back to 1000 MHz.
 
+## GPU fan first, system fans as the counterweight (`assist_enabled`)
+
+Off by default. On, the fans split into two groups: the GPU fan (the owned
+channel, `ATX_OWNED_FANS`) follows the fan curve and everything above, and the
+case fans (`ATX_FANS`) stay with the board until they're needed
+(`assist.py`, the same file on ILO-AMD). Two modes:
+
+- `assist_mode: assist` (counterweight): the case fans step in once the card is
+  at `assist_start_c` (90) and the GPU fan is at `assist_gpu_fan_pct` (95) or
+  more, ramping from `assist_min_pct` (40) to 100 % at `assist_full_c` (95).
+  Past `assist_full_c` they step in whatever the GPU fan reads. They stay on
+  until the card has been under `assist_release_c` (86) for `hold_sec`, then
+  step down and hand back.
+- `assist_mode: curve`: the case fans follow their own curve,
+  `system_thresholds`, next to the GPU fan's curve, all the time.
+
+Then heat ease (below) once every driven fan is at 100 %, then the guard.
+
+## Heat ease and evidence
+
+`heat.py`: when every fan fan-monitor drives is at 100 % (blower, and the case
+fans too with assist on) and the card stays at `heat_junction_c` (97) or HBM
+`heat_memory_c` (90) for `heat_after_sec`, it unpins the clocks (perf level
+`manual` with every core level allowed), then drops the top HBM state. At
+`heat_hard_*` it steps at once, whatever the fans do. It goes back one step
+after `heat_relax_sec` cool under load, or straight to normal once idle and
+cool. `evidence.py` writes a sample every `evidence_sec` and every log line to
+`/data/evidence/`, fsynced, so a crash doesn't take them with it.
+
 ## Thermal guard (optional)
 
 A last line of defence behind the fan curve, off by default. When any GPU's
-junction temperature reaches `guard_limit_c` (default 95 °C), `guard.py`
+junction temperature reaches `guard_limit_c` (default 98 °C; HBM: `guard_memory_c`, 93), `guard.py`
 restarts (or stops) the containers in `guard_containers`, so a runaway
 inference job is cut off even if the fans cannot keep up. Restart suits
 on-demand engines such as Argos's llama sidecars (`llama-rocm` on codebox):
@@ -171,7 +200,8 @@ request loads it again once the card has cooled.
 | Setting | Default | Meaning |
 |---|---|---|
 | `guard_enabled` | `false` | Turn the guard on |
-| `guard_limit_c` | `95` | Junction temperature that trips it (60–110) |
+| `guard_limit_c` | `98` | Junction temperature that trips it (60–110) |
+| `guard_memory_c` | `93` | HBM temperature that trips it |
 | `guard_cooldown_sec` | `60` | Shortest time between two trips |
 | `guard_action` | `restart` | `restart` or `stop` |
 | `guard_containers` | `[]` | Container names, e.g. `["llama-rocm"]` |

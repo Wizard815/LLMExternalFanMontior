@@ -242,6 +242,15 @@ const FIELDS = [
     ['hold_sec', 'Hold before stepping', 's'], ['step_down_pct', 'Step size', '%'], ['step_down_sec', 'Every', 's'], ['idle_step_down_sec', 'Every, when idle', 's'], ['min_fan_pct', 'Idle minimum', '%'], ['board_baseline_pct', 'Board on its own (0 = learn)', '%']]],
   ['Safety', 'HBM runs out of headroom before junction (~94 vs ~105 °C), so it counts as this much hotter.', [
     ['mem_offset_c', 'HBM offset', '°C'], ['failsafe_fan_pct', 'Sensors lost →', '%'], ['failsafe_after_polls', 'After missed polls', ''], ['quantize_pct', 'Round up to', '%']]],
+  ['System fans (assist)', 'Tiers: the GPU fan (owned channel) follows the curve above; the case fans stay with the board. Assist mode: they step in once the card is at “Start” and the GPU fan is at “GPU fan at”, ramping from “Start at” to 100% at “Full”, and step down once the card is under “Release” for the hold time. Own curve mode: they follow their own curve (temp→%, 6 points) all the time. After both, heat ease and the guard.', [
+    ['assist_enabled', 'Enabled (tiers)', 'bool'], ['assist_mode', 'Mode', 'select:assist,curve'],
+    ['assist_start_c', 'Start', '°C'], ['assist_full_c', 'Full', '°C'], ['assist_release_c', 'Release under', '°C'],
+    ['assist_gpu_fan_pct', 'GPU fan at', '%'], ['assist_min_pct', 'Start at', '%'], ['system_thresholds', 'Own curve', 'curve']]],
+  ['Heat ease and guard', 'When every driven fan is at 100% and the card stays over “Strained” for the wait time (or at once at “Hard”), heat ease unpins the clocks, then drops the top HBM state; back after the relax time cool. The guard (containers) is the last step.', [
+    ['heat_enabled', 'Heat ease on', 'bool'], ['heat_junction_c', 'Strained: junction ≥', '°C'], ['heat_memory_c', 'or HBM ≥', '°C'],
+    ['heat_hard_junction_c', 'Hard: junction ≥', '°C'], ['heat_hard_memory_c', 'or HBM ≥', '°C'], ['heat_after_sec', 'Wait', 's'],
+    ['heat_relax_junction_c', 'Relax: junction <', '°C'], ['heat_relax_memory_c', 'and HBM <', '°C'], ['heat_relax_sec', 'Relax after', 's'],
+    ['guard_enabled', 'Guard on', 'bool'], ['guard_limit_c', 'Guard: junction ≥', '°C'], ['guard_memory_c', 'or HBM ≥', '°C']]],
   ['Fan cap', 'The highest minimum fan-monitor asks for, whatever the curve says (100 = no cap). At or above “Lifted at” (control temperature) or with the sensors lost the cap is lifted, and stays lifted for the hold time. The board can still run the shared fans higher on its own.', [
     ['fan_cap_pct', 'Never ask above', '%'], ['fan_cap_release_c', 'Lifted at', '°C']]],
   ['Argos (optional)', 'Address of Argos (or llama-swap), e.g. http://192.168.20.5:8081. Argos cards: which of Argos’s cards is this MI50, as "0=card2" or "0"; empty = every card on this machine. Models: only used when Argos’s VRAM pool is off, a comma list of name fragments. A key with scheduler access "read" goes in the ARGOS_API_KEY env var.', [
@@ -256,7 +265,15 @@ function buildSettings() {
     const box = document.createElement('div');
     box.innerHTML = `<div style="font-weight:600;margin-bottom:4px">${title}</div>`;
     for (const [key, label, unit] of fields) {
-      if (unit === 'text') {
+      if (unit.startsWith('select:')) {
+        const d = document.createElement('label'); d.className = 'field';
+        d.innerHTML = `<span>${label}</span><select data-k="${key}" data-t="text">${unit.slice(7).split(',').map(o => `<option>${o}</option>`).join('')}</select>`;
+        box.appendChild(d);
+      } else if (unit === 'curve') {
+        const d = document.createElement('label'); d.className = 'field'; d.style.gridTemplateColumns = '1fr';
+        d.innerHTML = `<span>${label}</span><input type="text" data-k="${key}" data-t="curve" spellcheck="false" placeholder="75:0, 80:30, 84:45, 88:65, 92:100, 95:100">`;
+        box.appendChild(d);
+      } else if (unit === 'text') {
         const d = document.createElement('label'); d.className = 'field';
         d.innerHTML = `<span>${label}</span><input type="text" data-k="${key}" data-t="text" spellcheck="false">`;
         box.appendChild(d);
@@ -276,6 +293,7 @@ function buildSettings() {
   root.addEventListener('change', e => {
     const k = e.target.dataset.k; if (!k) return;
     const v = e.target.type === 'checkbox' ? e.target.checked : e.target.dataset.t === 'text' ? e.target.value.trim()
+      : e.target.dataset.t === 'curve' ? e.target.value.split(',').map(p => p.split(':').map(Number))
       : (e.target.value === '' ? null : Number(e.target.value));
     saveSettings({[k]: v});
   });
@@ -284,7 +302,9 @@ function fillSettings() {
   document.querySelectorAll('#settings [data-k]').forEach(el => {
     if (el === document.activeElement) return;
     const v = S[el.dataset.k];
-    if (el.type === 'checkbox') el.checked = !!v; else el.value = v == null ? '' : v;
+    if (el.type === 'checkbox') el.checked = !!v;
+    else if (el.dataset.t === 'curve') el.value = (v || []).map(p => p[0] + ':' + p[1]).join(', ');
+    else el.value = v == null ? '' : v;
   });
   $('pauseBtn').textContent = S.paused ? 'Resume' : 'Pause';
   $('pauseBtn').className = S.paused ? 'primary' : '';
@@ -367,7 +387,10 @@ function renderStatus() {
   $('log').textContent = (st.recent_log || []).slice().reverse().join('\n');
   const perf = st.perf_mode ? `GPU perf: ${st.perf_mode}` + (st.perf_mode === 'high' && S.perf_control ? ` (${st.perf_idle_remaining_sec}s to auto)` : '') : '';
   const m = st.mclk || {};
-  $('mclk').textContent = [perf, `MCLK step: ${m.target ? m.target + ' MHz, ' : 'off, '}${m.status || ''}`].filter(Boolean).join(' · ');
+  const asst = st.assist_phase && st.assist_phase !== 'off'
+    ? `System fans: ${st.assist_pct ? st.assist_pct + '% (' + st.assist_phase + ')' : 'with the board'}${st.assist_why ? ', ' + st.assist_why : ''}` : '';
+  const heat = Object.entries(st.heat || {}).filter(([, h]) => h.level).map(([p, h]) => `${p} ${h.name}`).join(', ');
+  $('mclk').textContent = [asst, heat ? 'Heat ease: ' + heat : '', perf, `MCLK step: ${m.target ? m.target + ' MHz, ' : 'off, '}${m.status || ''}`].filter(Boolean).join(' · ');
 }
 
 function renderArgos(a) {

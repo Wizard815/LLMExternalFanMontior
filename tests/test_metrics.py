@@ -66,3 +66,12 @@ def test_metrics_endpoint_is_open_even_with_a_token(monkeypatch):
     assert r.status_code == 200
     assert r.headers["Content-Type"].startswith("text/plain; version=0.0.4")
     assert b"fanbridge_up 1" in r.data
+
+
+def test_metrics_assist_and_heat():
+    text = metrics.render({**STATE, "gpu_fan_pct": 100, "assist_pct": 65, "assist_phase": "assist",
+                           "heat": {"0000:03:00.0": {"level": 1, "name": "unpinned"}}})
+    assert "fanbridge_gpu_fan_percent 100" in text and "fanbridge_assist_fan_percent 65" in text
+    assert "fanbridge_assist_engaged 1" in text
+    assert 'fanbridge_heat_ease_level{pci="0000:03:00.0"} 1' in text
+    assert "fanbridge_assist" not in metrics.render({**STATE, "assist_phase": "off"})
