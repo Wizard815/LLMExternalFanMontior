@@ -22,6 +22,12 @@ Environment:
   ATX_FANS           PWM channel numbers to drive, e.g. "4,6" (required)
   ATX_AMBIENT_LABEL  temp label used as "ambient" (default System)
   ATX_AUTO_ENABLE    value of pwmN_enable for the board's own curve (default 2)
+  ATX_OWNED_FANS     PWM channels taken from the board for good, e.g. "2" (a GPU
+                     blower on a header the BIOS can't regulate from GPU temps).
+                     Always manual: duty = max(floor, ATX_OWNED_MIN_PCT), never
+                     handed back, and set to 100% when fan-monitor exits.
+                     They don't count toward the learned board baseline.
+  ATX_OWNED_MIN_PCT  idle duty of owned channels (default 30)
 """
 
 import glob
@@ -60,7 +66,7 @@ def find_hwmon(name: str, roots) -> str:
     raise FileNotFoundError(f"no hwmon named {name!r} under {', '.join(roots)}")
 
 
-def parse_channels(value: str) -> list:
+def parse_channels(value: str, required: bool = True) -> list:
     chans = []
     for part in (value or "").replace(" ", "").split(","):
         if part:
@@ -68,7 +74,7 @@ def parse_channels(value: str) -> list:
             if n < 1:
                 raise ValueError(f"bad ATX_FANS channel {part!r}")
             chans.append(n)
-    if not chans:
+    if not chans and required:
         raise ValueError("ATX_FANS is not set (e.g. ATX_FANS=4,6)")
     return chans
 
@@ -90,15 +96,21 @@ class AtxFanController:
     set_fan_floor_pct(pct) -> bool, read_status() -> dict, release()."""
 
     def __init__(self, hwmon_dir: str = None, channels=None, ambient_label: str = None,
-                 auto_enable: str = None):
+                 auto_enable: str = None, owned=None, owned_min_pct: int = None):
         name = os.environ.get("ATX_HWMON", "nct6687")
         roots = [r for r in os.environ.get("ATX_HWMON_ROOTS", "/fanchip,/sys/class/hwmon").split(",") if r]
         self.dir = hwmon_dir or find_hwmon(name, roots)
-        self.channels = channels or parse_channels(os.environ.get("ATX_FANS", ""))
+        self.owned = list(owned if owned is not None
+                          else parse_channels(os.environ.get("ATX_OWNED_FANS", ""), required=False))
+        self.channels = channels if channels is not None else parse_channels(
+            os.environ.get("ATX_FANS", ""), required=not self.owned)
+        self.channels = [c for c in self.channels if c not in self.owned]
+        self.owned_min_pct = max(0, min(100, int(owned_min_pct if owned_min_pct is not None
+                                                 else os.environ.get("ATX_OWNED_MIN_PCT", "30"))))
         self.ambient_label = ambient_label or os.environ.get("ATX_AMBIENT_LABEL", "System")
         self.auto_enable = str(auto_enable or os.environ.get("ATX_AUTO_ENABLE", "2"))
         self._lock = threading.Lock()
-        for ch in self.channels:
+        for ch in self.channels + self.owned:
             for f in (f"pwm{ch}", f"pwm{ch}_enable"):
                 p = os.path.join(self.dir, f)
                 if not os.path.exists(p):
@@ -106,7 +118,17 @@ class AtxFanController:
                 if not os.access(p, os.W_OK):
                     raise PermissionError(f"{p} is not writable (mount the chip's sysfs dir read-write)")
         self._board_pwm = {}  # duty the board ran each channel at when we took it
-        log(f"ATX fan control: {self.dir}, channels {self.channels}")
+        log(f"ATX fan control: {self.dir}, shared channels {self.channels}, "
+            f"owned channels {self.owned} (idle {self.owned_min_pct}%)")
+        # Take the owned channels now so the BIOS never runs them again.
+        self._set_owned(0)
+
+    def _set_owned(self, pct: int) -> None:
+        duty = pct_to_pwm(max(int(pct), self.owned_min_pct))
+        for ch in self.owned:
+            if not self._manual(ch):
+                _write(self._p(ch, "_enable"), MANUAL)
+            _write(self._p(ch), duty)
 
     def _p(self, ch: int, suffix: str = "") -> str:
         return os.path.join(self.dir, f"pwm{ch}{suffix}")
@@ -118,6 +140,7 @@ class AtxFanController:
         pct = int(pct)
         try:
             with self._lock:
+                self._set_owned(pct)
                 for ch in self.channels:
                     if pct <= 0:
                         if self._manual(ch):
@@ -135,8 +158,14 @@ class AtxFanController:
             return False
 
     def release(self) -> None:
-        """Give every channel back to the board (on shutdown)."""
+        """Give the shared channels back to the board and leave the owned ones at
+        100% (on shutdown: nothing regulates them once we're gone)."""
         self.set_fan_floor_pct(0)
+        try:
+            with self._lock:
+                self._set_owned(100)
+        except OSError as e:
+            log(f"ERROR setting owned fans to 100% on exit: {e}")
 
     def read_status(self) -> dict:
         """{"fans": [{"name", "pct", "rpm", "health", "mode", "driven"}], "floor_pct", "ambient_c"}
@@ -148,17 +177,20 @@ class AtxFanController:
             rpm = _read(inp)
             rpm = int(rpm) if rpm and rpm.lstrip("-").isdigit() else None
             driven = ch in self.channels
-            if not driven and not rpm:
+            owned = ch in self.owned
+            if not driven and not owned and not rpm:
                 continue
             manual = self._manual(ch)
             pct = pwm_to_pct(_read(self._p(ch)))
             label = _read(os.path.join(self.dir, f"fan{ch}_label")) or f"Fan {ch}"
             fans.append({
-                "name": f"{label}{' *' if driven else ''}",
+                "name": f"{label}{' **' if owned else (' *' if driven else '')}",
                 "pct": pct, "rpm": rpm,
-                "health": "OK" if rpm else ("Stopped" if driven else None),
+                "health": "OK" if rpm else ("no tach" if owned else ("Stopped" if driven else None)),
                 "mode": "fan-bridge" if manual else "board",
-                "driven": driven,
+                # Owned fans are not "driven": they must not feed baseline learning
+                # or the floor adopted at start-up.
+                "driven": driven, "owned": owned,
             })
             if driven and manual and pct is not None:
                 floor = max(floor, pct)

@@ -79,3 +79,36 @@ def test_unwritable_chip_is_refused():
         assert False
     except PermissionError:
         pass
+
+
+OWNED_BOARD = {**BOARD, 2: (0, 255, 2, "Pump Fan")}   # pump header, no tach
+
+
+def test_owned_channel_taken_at_start_follows_floor_and_never_handed_back():
+    root, d = fake_chip(OWNED_BOARD)
+    c = atx_fan.AtxFanController(hwmon_dir=d, channels=[4, 6], owned=[2], owned_min_pct=30)
+    assert read(d, "pwm2_enable") == "1" and read(d, "pwm2") == str(atx_fan.pct_to_pwm(30))
+    assert read(d, "pwm4_enable") == "2"              # shared channels untouched until needed
+    c.set_fan_floor_pct(80)
+    assert read(d, "pwm2") == "204" and read(d, "pwm4") == "204"
+    c.set_fan_floor_pct(10)                           # below the owned idle minimum
+    assert read(d, "pwm2") == str(atx_fan.pct_to_pwm(30))
+    c.set_fan_floor_pct(0)
+    assert read(d, "pwm2_enable") == "1" and read(d, "pwm4_enable") == "2"
+    c.release()                                       # exit: owned fan to 100%
+    assert read(d, "pwm2_enable") == "1" and read(d, "pwm2") == "255"
+
+
+def test_owned_only_needs_no_atx_fans_and_stays_out_of_floor():
+    root, d = fake_chip(OWNED_BOARD)
+    c = atx_fan.AtxFanController(hwmon_dir=d, channels=[], owned=[2], owned_min_pct=40)
+    st = c.read_status()
+    pump = [f for f in st["fans"] if f.get("owned")]
+    assert len(pump) == 1 and pump[0]["health"] == "no tach" and not pump[0]["driven"]
+    assert st["floor_pct"] == 0                       # owned duty is not adopted as a floor
+
+
+def test_owned_channel_removed_from_shared_list():
+    root, d = fake_chip(OWNED_BOARD)
+    c = atx_fan.AtxFanController(hwmon_dir=d, channels=[2, 4], owned=[2])
+    assert c.channels == [4] and c.owned == [2]

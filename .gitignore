@@ -5,3 +5,6 @@ data/
 __pycache__/
 *.pyc
 .env
+
+# A.U.T.O docker gate binary (auto dockergate), built in that project; copy it to gate/auto before docker build
+gate/auto

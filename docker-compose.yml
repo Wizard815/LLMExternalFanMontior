@@ -1,3 +1,4 @@
+# 2026-12-04: one container; the Docker gate runs inside (old: docker-compose.yml.bak-20261204-split)
 # Fan Monitor (ATX) for codebox: drives motherboard fans from the MI50's temperature.
 # Board: MSI PRO B760-P WIFI DDR4, fan chip NCT6687D with the nct6687 driver
 # (https://github.com/Fred78290/nct6687d, DKMS) loaded on the host.
@@ -37,7 +38,11 @@ services:
       # Find channels with: for f in /sys/class/hwmon/hwmon*/fan*_label; do echo "$f: $(cat $f)"; done
       - ATX_HWMON=nct6687
       - ATX_HWMON_ROOTS=/fanchip
-      - ATX_FANS=4,6                      # System Fan #2 (MI50 fan) and System Fan #4
+      - ATX_FANS=4,6                      # System Fan #2 and #4 (case fans): raised above the BIOS curve only
+      # GPU blower (1080 fan on the MI50, header SYS_FAN1 = channel 3, found by a fan-off test 2026-12-08):
+      # taken from the BIOS for good, idles at ATX_OWNED_MIN_PCT, follows the curve, 100% if fan-monitor exits.
+      - ATX_OWNED_FANS=3
+      - ATX_OWNED_MIN_PCT=30
       - ATX_AMBIENT_LABEL=System
       # Optional memory clock step at container start (mclk.py), off by default.
       - FAN_BRIDGE_MCLK=off
@@ -45,28 +50,18 @@ services:
       # Thermal guard (guard.py, off until guard_enabled is set on the dashboard or
       # in settings.json): at guard_limit_c it restarts/stops guard_containers
       # (e.g. llama-rocm) through the restart-only proxy below.
-      - GUARD_DOCKER_URL=http://fan-monitor-docker-proxy:2375
+      - GUARD_DOCKER_URL=http://127.0.0.1:2375   # the gate inside this container
 
     volumes:
-      - ./data:/data   # settings.json persists here across rebuilds/restarts
+      - /data/appdata/fan-monitor:/data   # settings.json (codebox layout: data outside the app dir)
       # The fan chip's sysfs dir, writable, so pwmN / pwmN_enable can be set. Docker mounts
       # /sys read-only, so this one dir is bound read-write. Find yours with:
       #   readlink -f /sys/class/hwmon/hwmon*/device | grep nct6687
       - type: bind
         source: /sys/devices/platform/nct6687.2592
         target: /fanchip
+      - /var/run/docker.sock:/var/run/docker.sock   # only the gate inside uses it
 
   # Restart-only Docker API for the thermal guard: POST
   # /containers/<name>/(stop|restart|kill) and nothing else - no listing, no
   # create, no exec, no images. Not published; only fan-monitor can reach it.
-  fan-monitor-docker-proxy:
-    image: tecnativa/docker-socket-proxy:v0.5.0
-    container_name: fan-monitor-docker-proxy
-    restart: unless-stopped
-    environment:
-      CONTAINERS: 0
-      ALLOW_RESTARTS: 1
-      POST: 1
-      DISABLE_IPV6: 1
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro

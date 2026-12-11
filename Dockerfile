@@ -29,4 +29,11 @@ EXPOSE 5000
 COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 
-ENTRYPOINT ["/app/entrypoint.sh"]
+# 2026-12-04: Docker gate inside (A.U.T.O's `auto dockergate`: list, inspect,
+# stats, logs, restart), replacing fan-monitor-docker-proxy. The thermal guard
+# only restarts (guard_action: restart).
+# gate/auto is not in git: copy the A.U.T.O `auto` binary there before building
+COPY gate/auto /usr/local/bin/auto
+COPY gate-run.sh /usr/local/bin/gate-run
+ENV GATE_CMD="/usr/local/bin/auto dockergate" AUTO_GATE_ADDR=127.0.0.1:2375
+ENTRYPOINT ["gate-run", "/app/entrypoint.sh"]
