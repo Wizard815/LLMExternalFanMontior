@@ -6,7 +6,9 @@ The page (static/index.html) is fully client-side: it polls /api/state and
 """
 
 import hmac
+import logging
 import os
+from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, request, send_from_directory
 
@@ -32,9 +34,49 @@ def _same(got, want) -> bool:
     return bool(want) and hmac.compare_digest(str(got or "").encode(), want.encode())
 
 
+def _cross_site() -> bool:
+    """A write another web page started: an open tab on any site can post to
+    http://<host>:5000 with no token set, and with it the browser would not
+    know the token, but the page asks for it once and keeps it. The dashboard
+    itself is same-origin; Argos and scripts are not browsers and send neither
+    Sec-Fetch-Site nor Origin."""
+    site = (request.headers.get("Sec-Fetch-Site") or "").lower()
+    if site in ("cross-site", "same-site"):
+        return True
+    if site in ("same-origin", "none"):
+        return False
+    origin = request.headers.get("Origin")
+    if not origin:
+        return False
+    try:
+        got = (urlsplit(origin).netloc or "").lower()
+    except ValueError:
+        return True
+    return got not in {h.lower() for h in (request.host, request.headers.get("X-Forwarded-Host", "")) if h}
+
+
+def _warn_open():
+    log = logging.getLogger("fan-bridge")
+    if not TOKEN:
+        log.warning("FAN_BRIDGE_TOKEN is empty: anyone who can reach port 5000 can change the fans, "
+                    "the power caps and the JBOD address. Set it in .env (see README, Security).")
+    if not power.TOKEN:
+        log.warning("FAN_BRIDGE_POWER_TOKEN is empty: /api/power takes power caps from anyone without "
+                    "FAN_BRIDGE_TOKEN. Set it here and in Argos (Profiles -> Power).")
+    if os.environ.get("JBOD_TOKEN", "") in ("", "change-me"):
+        log.warning("JBOD_TOKEN is the example value: set your own here and as API_TOKEN in the ESP32's secrets.h.")
+
+
+_warn_open()
+
+
 @app.before_request
 def _writes_need_the_token():
-    if request.method in ("GET", "HEAD", "OPTIONS") or not TOKEN:
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    if _cross_site():
+        return jsonify({"error": "refused: another web site started this request"}), 403
+    if not TOKEN:
         return None
     if _same(request.headers.get("X-Fan-Token"), TOKEN):
         return None

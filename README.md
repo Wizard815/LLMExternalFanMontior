@@ -303,8 +303,17 @@ What goes wrong:
 ## Who can change things
 
 Reading (`/api/state`, `/api/history`, `GET /api/power`, `/api/fans`, `/metrics`) is open
-to anyone who can reach port 5000. Set `FAN_BRIDGE_TOKEN` in
-`docker-compose.yml` so that changing anything needs it:
+to anyone who can reach port 5000. Set `FAN_BRIDGE_TOKEN` in a `.env` next to
+`docker-compose.yml` (the compose file reads every token from there) so that
+changing anything needs it:
+
+```sh
+# .env
+FAN_BRIDGE_TOKEN=<openssl rand -hex 24>
+FAN_BRIDGE_POWER_TOKEN=<another one; the same value in Argos -> Profiles -> Power>
+JBOD_TOKEN=<API_TOKEN from the ESP32's secrets.h>
+FAN_BIND=0.0.0.0   # or 127.0.0.1 / this host's LAN address
+```
 
 - Settings, presets, the JBOD self-test and `POST /api/power` then need an
   `X-Fan-Token` header with the same value. The page asks for it once and
@@ -313,6 +322,11 @@ to anyone who can reach port 5000. Set `FAN_BRIDGE_TOKEN` in
   only, so Argos needs no change. Set both, or Argos gets a 401 on power.
 - **Without it**, anyone on your network can raise the GPU targets, and can
   set `jbod_host` to their own machine, which is then sent `JBOD_TOKEN`.
+  The log says so at every start.
+- A change that another web page starts (Sec-Fetch-Site cross-site or
+  same-site, or an `Origin` that is not this host) is refused with 403, token
+  or not, so a page open in your browser cannot drive the fans. Argos and
+  scripts are not browsers and are not affected.
 
 ## JBOD fans (ESP32)
 
