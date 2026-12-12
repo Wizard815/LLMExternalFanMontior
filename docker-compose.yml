@@ -19,6 +19,13 @@ services:
       - /dev/dri
     group_add:
       - video
+    # GPU fans ESP32 over USB: the host's /dev is shared read-through as
+    # /hostdev, and only USB serial ports (ttyUSB 188, ttyACM 166) may be opened.
+    # The container starts with or without the ESP32 plugged in, and it can be
+    # replugged. Set gpu_fans_host to /hostdev/serial/by-id/usb-...
+    device_cgroup_rules:
+      - "c 188:* rw"
+      - "c 166:* rw"
 
     # Dashboard: http://<host>:5000
     ports:
@@ -60,6 +67,8 @@ services:
     volumes:
       - ./secrets/ilo_creds.json:/run/secrets/ilo_creds.json:ro
       - ./data:/data   # settings.json persists here across rebuilds/restarts
+      # GPU fans ESP32 over USB (see device_cgroup_rules above).
+      - /dev:/hostdev
       # Unraid's drive list + temps, for the JBOD fans (read-only, never wakes a disk).
       # Set Settings -> Disk Settings -> Tunable (poll_attributes) to 60 so temps stay fresh.
       - /var/local/emhttp:/unraid:ro

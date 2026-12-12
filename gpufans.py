@@ -18,12 +18,20 @@ fan; firmware 1.3.0+ takes one speed per fan (pcts=), older firmware gets
 the highest of them for all fans (pct=), which is never too little.
 
 GPU_FANS_TOKEN (falls back to JBOD_TOKEN) goes in the X-Token header.
+
+USB instead of Wi-Fi (firmware 1.4.0+): set gpu_fans_host to the ESP32's
+serial port, e.g. /dev/gpu-fans (pass /dev/serial/by-id/usb-... into the
+container under that name). fan-bridge then writes "SET pct=.. pcts=.. ttl=..
+fs=.. t=.." lines at 115200 baud and reads one JSON line back. No token over
+USB. The port stays open: opening it resets most DevKits (100 % for ~2 s).
 """
 
 import json
 import os
+import select
 import queue
 import threading
+import termios
 import time
 import urllib.error
 import urllib.parse
@@ -50,9 +58,104 @@ def card_map(s: dict) -> dict:
     return out
 
 
+def is_serial(host: str) -> bool:
+    return host.startswith("/dev/") or host.startswith("serial:")
+
+
+class SerialLink:
+    """The ESP32 on a USB serial port: raw 115200 8N1, kept open."""
+
+    BOOT_SEC = 2.5                 # opening the port resets the board; wait out its boot
+
+    def __init__(self, path: str, opener=None):
+        self.path = path[len("serial:"):] if path.startswith("serial:") else path
+        self.fd = None
+        self.opener = opener or self._open
+        self.buf = b""
+
+    def _open(self, path: str) -> int:
+        fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            a = termios.tcgetattr(fd)
+            a[0] = 0                                           # iflag: raw
+            a[1] = 0                                           # oflag
+            a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL  # 8N1, no HUPCL: closing won't reset it
+            a[3] = 0                                           # lflag: no echo, no canonical
+            a[4] = a[5] = termios.B115200
+            a[6][termios.VMIN], a[6][termios.VTIME] = 0, 0
+            termios.tcsetattr(fd, termios.TCSANOW, a)
+        except termios.error:
+            pass                                               # a pty in tests
+        time.sleep(self.BOOT_SEC)
+        try:
+            termios.tcflush(fd, termios.TCIFLUSH)              # boot chatter
+        except termios.error:
+            pass
+        return fd
+
+    def close(self) -> None:
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+        self.fd, self.buf = None, b""
+
+    def command(self, line: str, timeout: float = 2.0) -> dict:
+        """Write one line, return the first JSON line that comes back. Lines not
+        starting with '{' are the firmware's debug text and are skipped."""
+        try:
+            if self.fd is None:
+                self.fd = self.opener(self.path)
+                self.buf = b""
+            os.write(self.fd, (line + "\n").encode())
+            end = time.time() + timeout
+            while True:
+                while b"\n" in self.buf:
+                    raw, self.buf = self.buf.split(b"\n", 1)
+                    txt = raw.decode(errors="replace").strip()
+                    if txt.startswith("{"):
+                        out = json.loads(txt)
+                        if "error" in out and "fw" not in out:
+                            raise ValueError(f"ESP32: {out['error']}")
+                        return out
+                left = end - time.time()
+                if left <= 0:
+                    raise OSError(f"no answer from {self.path}")
+                r, _, _ = select.select([self.fd], [], [], left)
+                if r:
+                    chunk = os.read(self.fd, 4096)
+                    if not chunk:
+                        raise OSError(f"{self.path} closed")
+                    self.buf += chunk
+        except OSError:
+            self.close()           # unplugged or reset: reopen next time
+            raise
+
+
+_links = {}
+
+
+def serial_line(pct, ttl: int, failsafe: int, temp=None) -> str:
+    pcts = list(pct) if isinstance(pct, (list, tuple)) else None
+    parts = [f"pct={int(max(pcts) if pcts else pct)}"]
+    if pcts:
+        parts.append("pcts=" + ",".join(str(int(p)) for p in pcts))
+    parts += [f"ttl={int(ttl)}", f"fs={int(failsafe)}"]
+    if temp is not None:
+        parts.append(f"t={temp:.1f}")
+    return "SET " + " ".join(parts)
+
+
 def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.0) -> dict:
     """pct: one speed for all fans, or a list (one per fan): then pct= is the
-    highest (older firmware) and pcts= carries each fan's own."""
+    highest (older firmware) and pcts= carries each fan's own. host is an
+    address (HTTP) or a serial port (/dev/..., USB)."""
+    if is_serial(host):
+        link = _links.get(host)
+        if link is None:
+            link = _links[host] = SerialLink(host)
+        return link.command(serial_line(pct, ttl, failsafe, temp), timeout)
     pcts = list(pct) if isinstance(pct, (list, tuple)) else None
     q = {"pct": int(max(pcts) if pcts else pct), "ttl": int(ttl), "fs": int(failsafe)}
     if pcts:
@@ -138,7 +241,7 @@ class GpuFans:
 
 
 DEFAULTS = {
-    "gpu_fans_host": "",            # ESP32 for the GPU fans; empty = no GPU fans (no tiers)
+    "gpu_fans_host": "",            # ESP32 for the GPU fans: address, or USB port (/dev/gpu-fans); empty = no tiers
     "gpu_fans_cards": "",           # "0000:88:00.0=1, 0000:b1:00.0=2": each card's own fan channel
     "gpu_fans_min_pct": 25,         # never below this while fan-bridge runs them
     "gpu_fans_failsafe_pct": 100,   # the ESP32 runs this when it stops hearing from us

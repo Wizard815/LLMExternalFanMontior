@@ -373,6 +373,16 @@ assist still looks at the hottest card and its own fan. Per-fan speeds need
 ESP32 firmware 1.3.0 (`POST /set?pcts=40,70,25`); 1.2.0 ignores them and runs
 every fan at the highest of them.
 
+Over USB instead of Wi-Fi (the ML350 has none): flash firmware 1.4.0, plug the
+ESP32 into a server USB port, and set `gpu_fans_host` to its port as the
+container sees it, e.g.
+`/hostdev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0`
+(`ls /dev/serial/by-id/` on the host). The compose file shares the host's
+`/dev` as `/hostdev` and only allows USB serial ports, so the container starts
+with or without the ESP32 and survives a replug. fan-bridge sends
+`SET pct=.. pcts=.. ttl=.. fs=..` lines at 115200 baud, no token. The first
+open resets most DevKits, which run 100 % for 2 s while they boot.
+
 What goes wrong: if the ESP32 can't be reached for 3 sends in a row, the tiers
 drop and iLO follows the curve again, as if assist were off. The ESP32 runs
 `gpu_fans_failsafe_pct` (100) by itself once it hasn't heard from fan-bridge

@@ -132,7 +132,7 @@ setup page afterwards, not compiled in.
    the serial port; hold the BOOT button if it won't connect.
 3. Click **Erase Flash**, and wait for it to finish.
 4. Under *Program*, set the flash address to **0x0**, choose
-   `esp32/firmware/jbod-fans-1.3.0-esp32.bin` (check it against `SHA256SUMS-1.3.0.txt` if you like), and click **Program**.
+   `esp32/firmware/jbod-fans-1.4.0-esp32.bin` (check it against `SHA256SUMS-1.4.0.txt` if you like), and click **Program**.
 5. Press the EN/RST button. The fans (if connected) run at 100 % for 2 s, then 80 %.
 
 **Or from the command line:**
@@ -143,7 +143,7 @@ pip install esptool
 esptool --chip esp32 erase-flash
 ```
 ```bash
-esptool --chip esp32 write-flash 0x0 esp32/firmware/jbod-fans-1.3.0-esp32.bin
+esptool --chip esp32 write-flash 0x0 esp32/firmware/jbod-fans-1.4.0-esp32.bin
 ```
 (Older esptool uses `esptool.py`, `erase_flash` and `write_flash`.)
 

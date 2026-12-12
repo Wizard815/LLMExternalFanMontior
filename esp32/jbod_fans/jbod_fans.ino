@@ -12,6 +12,14 @@
 //   GET  /update, POST /update              upload a new firmware (-ota.bin) from the browser
 //   GET  /                                  small status page
 //
+// Or over USB (1.4.0+, for servers with no Wi-Fi), 115200 baud, one line each:
+//   SET pct=45 pcts=40,70,55 ttl=15 fs=100 t=81.2   same keys as /set, no token
+//   STATUS                                         status
+//   SELFTEST                                       start the wiring check
+// Every reply is one line of JSON starting with '{'; other lines are debug
+// text. The first SET over USB closes the setup AP and turns Wi-Fi off until
+// the next reboot, unless Wi-Fi is set up too.
+//
 // These fans are the drives' ONLY cooling, so every failure mode fails loud:
 //   - boot, or no command for `ttl` seconds -> failsafe speed (default 80 %)
 //     or, if the exhaust probe is fitted, a local curve on exhaust air
@@ -23,6 +31,8 @@
 // one 10k pull-up to 3.3 V per tach line, optional DS18B20 exhaust probe.
 
 #include <Arduino.h>
+typedef bool (*HasFn)(const char *);
+typedef String (*ArgFn)(const char *);
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
@@ -65,7 +75,7 @@ static const uint32_t SETUP_AP_AFTER_MS = 120000;   // can't join Wi-Fi for 2 mi
 #include <DallasTemperature.h>
 #endif
 
-#define FW_VERSION "1.3.0"
+#define FW_VERSION "1.4.0"
 
 // ---- pins ---------------------------------------------------------------
 static const int FAN_COUNT = 3;
@@ -117,6 +127,7 @@ static uint32_t cmdCount = 0, authFails = 0;
 struct Config { String ssid, pass, token, host, ota; };
 static Config cfg;
 static bool apOn = false;
+static bool usbMode = false;               // commands come over USB serial
 DNSServer dns;
 
 // ---- self-test: proves tach, PWM and fan<->pin mapping in ~36 s -----------
@@ -225,6 +236,7 @@ static String statusJson() {
   s += ",\"uptime_s\":" + String(now / 1000);
   s += ",\"rssi\":" + String(WiFi.RSSI());
   s += ",\"setup_ap\":" + String(apOn ? "true" : "false");
+  s += ",\"link\":\"" + String(usbMode ? "usb" : "wifi") + "\"";
   s += ",\"commands\":" + String(cmdCount) + ",\"auth_failures\":" + String(authFails);
   s += ",\"selftest\":{\"state\":\"" + String(stStep >= 0 ? "running" : stDone ? "done" : "idle") + "\"";
   if (stStep >= 0) s += ",\"step\":" + String(stStep + 1) + ",\"of\":" + String(ST_STEPS);
@@ -243,36 +255,49 @@ static String statusJson() {
 }
 
 // ---- HTTP -------------------------------------------------------------------
-static void handleSet() {
-  if (!authorized()) { authFails++; http.send(401, "application/json", "{\"error\":\"bad token\"}"); return; }
-  if (!http.hasArg("pct") && !http.hasArg("pcts")) {
-    http.send(400, "application/json", "{\"error\":\"pct or pcts required\"}"); return;
-  }
+// One set command, from HTTP or USB. has/arg read its keys. Returns the HTTP
+// code; err gets the error JSON when it isn't 200.
+
+static int applySet(HasFn has, ArgFn arg, String &err) {
+  if (!has("pct") && !has("pcts")) { err = "{\"error\":\"pct or pcts required\"}"; return 400; }
   int top = -1;
-  for (int i = 0; i < FAN_COUNT; i++) cmdFan[i] = -1;
-  if (http.hasArg("pcts")) {              // "40,70,-": one per fan, "-" or missing = pct
-    String v = http.arg("pcts");
+  int fan[FAN_COUNT];
+  for (int i = 0; i < FAN_COUNT; i++) fan[i] = -1;
+  if (has("pcts")) {                      // "40,70,-": one per fan, "-" or missing = pct
+    String v = arg("pcts");
     int from = 0;
     for (int i = 0; i < FAN_COUNT && from <= (int)v.length(); i++) {
       int comma = v.indexOf(',', from);
       String part = v.substring(from, comma < 0 ? v.length() : comma);
       part.trim();
-      if (part.length() && part != "-") { cmdFan[i] = constrain(part.toInt(), 0, 100); top = max(top, cmdFan[i]); }
+      if (part.length() && part != "-") { fan[i] = constrain(part.toInt(), 0, 100); top = max(top, fan[i]); }
       if (comma < 0) break;
       from = comma + 1;
     }
   }
-  cmdPct = http.hasArg("pct") ? constrain(http.arg("pct").toInt(), 0, 100) : top;
-  if (cmdPct < 0) { http.send(400, "application/json", "{\"error\":\"no speed given\"}"); return; }
-  if (http.hasArg("ttl")) ttlMs = (uint32_t)constrain(http.arg("ttl").toInt(), 5, 600) * 1000;
-  if (http.hasArg("t")) serverTempC = http.arg("t").toFloat();
-  if (http.hasArg("fs")) {
-    int fs = constrain(http.arg("fs").toInt(), 30, 100);
+  int pct = has("pct") ? constrain(arg("pct").toInt(), 0, 100) : top;
+  if (pct < 0) { err = "{\"error\":\"no speed given\"}"; return 400; }
+  for (int i = 0; i < FAN_COUNT; i++) cmdFan[i] = fan[i];
+  cmdPct = pct;
+  if (has("ttl")) ttlMs = (uint32_t)constrain(arg("ttl").toInt(), 5, 600) * 1000;
+  if (has("t")) serverTempC = arg("t").toFloat();
+  if (has("fs")) {
+    int fs = constrain(arg("fs").toInt(), 30, 100);
     if (fs != failsafePct) { failsafePct = fs; prefs.putInt("fs", fs); }
   }
   cmdAtMs = millis();
   cmdCount++;
-  http.send(200, "application/json", statusJson());
+  return 200;
+}
+
+static bool httpHas(const char *k) { return http.hasArg(k); }
+static String httpArg(const char *k) { return http.arg(k); }
+
+static void handleSet() {
+  if (!authorized()) { authFails++; http.send(401, "application/json", "{\"error\":\"bad token\"}"); return; }
+  String err;
+  int code = applySet(httpHas, httpArg, err);
+  http.send(code, "application/json", code == 200 ? statusJson() : err);
 }
 
 static void handleSelftest() {
@@ -374,7 +399,7 @@ static void stopSetupAp() {
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
   apOn = false;
-  Serial.println("joined Wi-Fi, setup AP closed");
+  Serial.println(usbMode ? "USB mode, setup AP closed" : "joined Wi-Fi, setup AP closed");
 }
 
 static void loadConfig() {
@@ -497,6 +522,7 @@ static void control() {
 }
 
 static void keepWifi() {
+  if (usbMode && !cfg.ssid.length()) return;          // USB only: radio off
   static uint32_t downSince = 0, retryAt = 0;
   if (apOn) dns.processNextRequest();
   if (!cfg.ssid.length()) return;                    // setup AP only
@@ -510,6 +536,68 @@ static void keepWifi() {
   if (!downSince) downSince = retryAt = now;
   if (now - downSince > SETUP_AP_AFTER_MS) startSetupAp();   // keep trying, but let you fix it
   if (now - retryAt > 30000) { WiFi.disconnect(); WiFi.begin(cfg.ssid.c_str(), cfg.pass.c_str()); retryAt = now; }
+}
+
+// ---- USB serial ---------------------------------------------------------------
+// "SET pct=45 pcts=40,70,- ttl=15 fs=100 t=81.2" / "STATUS" / "SELFTEST".
+// Plugged into the server's USB, so no token: whoever can open the port is root.
+static const int SER_MAX_KEYS = 8;
+static String serKey[SER_MAX_KEYS], serVal[SER_MAX_KEYS];
+static int serKeys = 0;
+
+static int serFind(const char *k) {
+  for (int i = 0; i < serKeys; i++) if (serKey[i] == k) return i;
+  return -1;
+}
+static bool serHas(const char *k) { return serFind(k) >= 0; }
+static String serArg(const char *k) { int i = serFind(k); return i < 0 ? String() : serVal[i]; }
+
+static void enterUsbMode() {
+  if (usbMode) return;
+  usbMode = true;
+  if (!cfg.ssid.length()) {          // no Wi-Fi set up: the setup AP isn't needed, and the radio goes off
+    stopSetupAp();
+    WiFi.mode(WIFI_OFF);
+  }
+}
+
+static void serialLine(String line) {
+  line.trim();
+  if (!line.length()) return;
+  int sp = line.indexOf(' ');
+  String cmd = sp < 0 ? line : line.substring(0, sp);
+  cmd.toUpperCase();
+  if (cmd == "STATUS") { Serial.println(statusJson()); return; }
+  if (cmd == "SELFTEST") {
+    if (stStep < 0) { stStep = 0; stStepAt = millis(); stDone = false; }
+    Serial.println(statusJson()); return;
+  }
+  if (cmd != "SET") { Serial.println("{\"error\":\"unknown command\"}"); return; }
+  serKeys = 0;
+  String rest = sp < 0 ? String() : line.substring(sp + 1);
+  int from = 0;
+  while (from < (int)rest.length() && serKeys < SER_MAX_KEYS) {
+    int end = rest.indexOf(' ', from);
+    if (end < 0) end = rest.length();
+    String part = rest.substring(from, end);
+    int eq = part.indexOf('=');
+    if (eq > 0) { serKey[serKeys] = part.substring(0, eq); serVal[serKeys] = part.substring(eq + 1); serKeys++; }
+    from = end + 1;
+  }
+  String err;
+  int code = applySet(serHas, serArg, err);
+  if (code == 200) enterUsbMode();
+  Serial.println(code == 200 ? statusJson() : err);
+}
+
+static void readSerial() {
+  static String buf;
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r') { if (buf.length()) serialLine(buf); buf = ""; }
+    else if (buf.length() < 200) buf += c;
+    else buf = "";                       // too long: drop it
+  }
 }
 
 void setup() {
@@ -572,7 +660,8 @@ void setup() {
 }
 
 void loop() {
-  http.handleClient();
+  readSerial();
+  if (!usbMode || cfg.ssid.length()) http.handleClient();
   if (cfg.ota.length()) ArduinoOTA.handle();
   checkBootButton();
   readProbe();

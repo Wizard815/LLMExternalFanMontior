@@ -4,7 +4,7 @@ Drives three 4-pin PWM 140 mm fans that cool a JBOD's drive bays. fan-bridge
 sends it a speed every few seconds; the ESP32 reads the fans' tach and an
 optional exhaust probe, and falls back to safe speeds on its own.
 
-## GPU fans (one fan per MI50, firmware 1.3.0)
+## GPU fans (one fan per MI50, firmware 1.3.0+)
 
 The same board and firmware can drive a fan per GPU for fan-bridge's fan
 tiers: wire each GPU's ducted fan to its own PWM/tach pair (fan 1 = GPIO25 +
@@ -16,6 +16,33 @@ each fan follows its own card's curve. The failure rules below still apply to
 every fan: no command for `ttl` s puts them all at the failsafe speed (100 %
 for GPU fans), and a stalled fan puts the others at 100 %. Firmware 1.2.0
 ignores `pcts` and runs every fan at `pct`.
+
+### Over USB (firmware 1.4.0, servers with no Wi-Fi)
+
+Skip the Wi-Fi setup. Plug the ESP32's USB port into the server and set
+`gpu_fans_host` to `/hostdev/serial/by-id/usb-...` (see the main README).
+Commands are lines at 115200 baud: `SET pct=45 pcts=40,70,- ttl=15 fs=100`,
+`STATUS`, `SELFTEST`. Each answer is one JSON line starting with `{`; anything
+else is debug text. The first `SET` over USB closes the setup AP and turns
+the radio off until the next reboot (unless Wi-Fi is set up too).
+
+Wiring inside the server:
+
+```
+ 12 V (server PDB/PSU, through a 2-3 A fuse) ── fan pin 2 (+12 V), every fan
+ GND (same supply) ─────────────────────────── fan pin 1 and ESP32 GND
+ server USB ── ESP32 USB port (5 V power + data; no buck converter)
+ ESP32 GPIO25/26/27 ── fan 1/2/3 pin 4 (PWM)
+ ESP32 GPIO32/33/35 ── fan 1/2/3 pin 3 (tach, 10k pull-up to 3.3 V)
+```
+
+What goes wrong:
+- Don't also feed the ESP32 from a buck on 5V/VIN while it's on USB: two
+  5 V sources fight. USB alone powers it.
+- The fan 12 V GND and the ESP32 GND must be joined, or PWM and tach read garbage.
+- Unplugged or hung ESP32: fan-bridge drops the tiers after 3 missed sends and
+  iLO's fans follow the curve. The ESP32 on its own runs the failsafe speed
+  (100 %) once it hasn't heard a command for `ttl` seconds.
 
 ## What happens when something breaks
 
@@ -65,9 +92,9 @@ Everything fits on a 7 × 9 cm perfboard, which screws onto the shelf in
 
 ## Flashing
 
-**Prebuilt (no toolchain):** flash `firmware/jbod-fans-1.3.0-esp32.bin` at address
+**Prebuilt (no toolchain):** flash `firmware/jbod-fans-1.4.0-esp32.bin` at address
 **0x0**, from https://espressif.github.io/esptool-js/ in Chrome/Edge or with
-`esptool --chip esp32 write-flash 0x0 firmware/jbod-fans-1.3.0-esp32.bin`.
+`esptool --chip esp32 write-flash 0x0 firmware/jbod-fans-1.4.0-esp32.bin`.
 The full steps are in the [build guide](../docs/jbod/GUIDE.md#5-flash-the-esp32).
 
 **First boot:** join the Wi-Fi network `jbod-fans-setup` (password `jbodfans`)

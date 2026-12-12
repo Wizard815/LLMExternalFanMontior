@@ -92,3 +92,61 @@ def test_each_card_follows_its_own_curve():
     gpus[1] = {**gpus[1], "fan_curve_c": None, "memory_c": None}  # card2's sensor gone -> hottest card's speed
     assert pc.decide(gpus, cmap, 40, 37, {**s, "mem_offset_c": None})[0][1] == 40
     assert pc.decide(gpus, cmap, 60, 38, {**s, "mem_offset_c": None}, failsafe=True)[0] == [60, 60, 60]
+
+
+def _fake_esp(master, replies):
+    """Read lines from the pty's master end and answer like firmware 1.4.0."""
+    buf = b""
+    while True:
+        try:
+            chunk = os.read(master, 1024)
+        except OSError:
+            return
+        if not chunk:
+            return
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            replies.append(line.decode().rstrip("\r"))
+            os.write(master, b"booting...\r\n{\"fw\":\"1.4.0\",\"link\":\"usb\",\"pct\":70}\r\n"
+                     if line.startswith(b"SET") else b"{\"error\":\"unknown command\"}\n")
+
+
+def test_usb_serial_link_writes_set_lines_and_skips_debug_text():
+    import pty
+    master, slave = pty.openpty()
+    seen = []
+    threading.Thread(target=_fake_esp, args=(master, seen), daemon=True).start()
+    link = gpufans.SerialLink("serial:/dev/fake", opener=lambda path: os.dup(slave))
+    out = link.command(gpufans.serial_line([40, 70, 25], 15, 100, 81.24))
+    assert out["link"] == "usb" and out["pct"] == 70
+    assert seen[-1] == "SET pct=70 pcts=40,70,25 ttl=15 fs=100 t=81.2"
+    try:
+        link.command("BOGUS")
+        assert False, "error reply should raise"
+    except ValueError as e:
+        assert "unknown command" in str(e)
+    assert gpufans.serial_line(55, 15, 100) == "SET pct=55 ttl=15 fs=100"
+    assert gpufans.is_serial("/dev/gpu-fans") and not gpufans.is_serial("10.0.0.9")
+
+
+def test_usb_serial_link_times_out_and_reopens():
+    import pty
+    master, slave = pty.openpty()
+    opened = []
+
+    def opener(path):
+        opened.append(path)
+        return os.dup(slave)
+
+    link = gpufans.SerialLink("/dev/gpu-fans", opener=opener)
+    try:
+        link.command("SET pct=50", timeout=0.3)    # nobody answers
+        assert False
+    except OSError as e:
+        assert "no answer" in str(e)
+    assert link.fd is None                          # closed, so the next send reopens
+    seen = []
+    threading.Thread(target=_fake_esp, args=(master, seen), daemon=True).start()
+    assert link.command("SET pct=50")["pct"] == 70
+    assert opened == ["/dev/gpu-fans", "/dev/gpu-fans"]
