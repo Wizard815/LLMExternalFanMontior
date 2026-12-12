@@ -113,8 +113,9 @@ def _fake_esp(master, replies):
 
 
 def test_usb_serial_link_writes_set_lines_and_skips_debug_text():
-    import pty
+    import pty, tty
     master, slave = pty.openpty()
+    tty.setraw(slave)  # like SerialLink._open; with echo on, the fake reads its own replies
     seen = []
     threading.Thread(target=_fake_esp, args=(master, seen), daemon=True).start()
     link = gpufans.SerialLink("serial:/dev/fake", opener=lambda path: os.dup(slave))
