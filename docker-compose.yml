@@ -29,7 +29,8 @@ services:
 
     # Dashboard: http://<host>:5000
     ports:
-      - "5000:5000"
+      # FAN_BIND=127.0.0.1 or a LAN address in .env narrows who can reach it
+      - "${FAN_BIND:-0.0.0.0}:5000:5000"
 
     environment:
       - ILO_HOST=CHANGE_ME              # your iLO IP or hostname (required)
@@ -43,21 +44,23 @@ services:
       #   FAN_BRIDGE_MCLK_PCI=0000:03:00.0,0000:04:00.0
       - FAN_BRIDGE_MCLK=off
       - FAN_BRIDGE_MCLK_PCI=
+      # The tokens below come from a .env next to this file (docker compose reads it),
+      # so the real values stay out of this file. Make one with: openssl rand -hex 24
       # JBOD fans (ESP32, esp32/jbod_fans): same value as API_TOKEN in secrets.h.
       # Turn it on and set the ESP32's address in the dashboard.
-      - JBOD_TOKEN=change-me
+      - JBOD_TOKEN=${JBOD_TOKEN:-change-me}
       # GPU fans for the fan tiers (gpufans.py, an ESP32 with the jbod_fans firmware). Empty = JBOD_TOKEN.
-      - GPU_FANS_TOKEN=
+      - GPU_FANS_TOKEN=${GPU_FANS_TOKEN:-}
       # Power cap API (/api/power, for Argos -> Profiles -> Power). Needs the
       # writable /gpu mounts below. Set a token to require X-Power-Token.
-      - FAN_BRIDGE_POWER_TOKEN=
+      - FAN_BRIDGE_POWER_TOKEN=${FAN_BRIDGE_POWER_TOKEN:-}
       # Needed to change anything (settings, presets, self-test, power) once set;
       # the page asks for it once. Empty: anyone on your network can change the fans.
-      - FAN_BRIDGE_TOKEN=
+      - FAN_BRIDGE_TOKEN=${FAN_BRIDGE_TOKEN:-}
       - POWER_GUARD_C=95
       # Optional: one of Argos's API keys, if it has any, so fan-bridge can see
       # models load and requests run (set the Argos address in the dashboard).
-      - ARGOS_API_KEY=
+      - ARGOS_API_KEY=${ARGOS_API_KEY:-}
       # Thermal guard (guard.py, off until guard_enabled is set on the dashboard):
       # at guard_limit_c it restarts/stops guard_containers through the
       # restart-only proxy below. Remove this line to keep it log-only.

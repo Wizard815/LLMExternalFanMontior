@@ -52,3 +52,18 @@ def test_power_token_alone_behaves_as_before(monkeypatch):
     c = client(monkeypatch, power_token="pw")
     assert c.post("/api/power", json={"cards": {}}).status_code == 403
     assert c.post("/api/power", json={"cards": {}}, headers={"X-Power-Token": "pw"}).status_code == 200
+
+
+def test_writes_another_site_starts_are_refused(monkeypatch):
+    c = client(monkeypatch)  # no token: the case a page on another site could use
+    evil = {"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}
+    for path, body in (("/api/settings", {"jbod_host": "evil.example"}), ("/api/jbod/selftest", {}),
+                       ("/api/power", {"cards": {}})):
+        assert c.post(path, json=body, headers=evil).status_code == 403, path
+        assert c.post(path, json=body, headers={"Sec-Fetch-Site": "same-site"}).status_code == 403, path
+        assert c.post(path, json=body, headers={"Origin": "https://evil.example"}).status_code == 403, path
+    assert fan_app.config.load()["jbod_host"] != "evil.example"
+    ok = c.post("/api/settings", json={"load_floor_pct": 41}, headers={"Sec-Fetch-Site": "same-origin"})
+    assert ok.status_code == 200, "the dashboard itself"
+    assert c.post("/api/settings", json={"load_floor_pct": 42}, headers={"Origin": "http://localhost"}).status_code == 200
+    assert c.post("/api/settings", json={"load_floor_pct": 43}).status_code == 200, "Argos and scripts"
