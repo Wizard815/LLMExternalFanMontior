@@ -398,7 +398,7 @@ follow that card's curve, with the usual hold and step-down, on top of the
 assist. The dashboard says "card2 has no fan (iLO cools it)". When the second
 fan is in, set `gpu_fans_fitted` to `1,2` and map the second card.
 
-Over USB instead of Wi-Fi (the ML350 has none): flash firmware 1.4.0, plug the
+Over USB instead of Wi-Fi (the ML350 has none): flash firmware 1.4.0 or newer (1.5.0 for `gpu_fans_fitted` on the board), plug the
 ESP32 into a server USB port, and set `gpu_fans_host` to its port as the
 container sees it, e.g.
 `/hostdev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0`

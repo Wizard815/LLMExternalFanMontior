@@ -1,5 +1,6 @@
 """
-Bench test for the GPU fans ESP32 over USB (firmware 1.4.0). Checks the
+Bench test for the GPU fans ESP32 over USB (firmware 1.4.0+; 1.5.0 also stores
+which fans are wired). Checks the
 wiring of the fans you have, before fan-bridge takes the port.
 
     python3 tools/gpufans_test.py /dev/serial/by-id/usb-...            # fan 1 only
@@ -46,6 +47,7 @@ def main(argv=None, link=None) -> int:
     ap.add_argument("--settle", type=float, default=6.0, help="seconds per sweep step (default 6)")
     a = ap.parse_args(argv)
     chans = fitted(a.fans)
+    wired = ",".join(str(i + 1) for i in chans)
     link = link or gpufans.SerialLink(a.port)
     fails = []
 
@@ -56,12 +58,20 @@ def main(argv=None, link=None) -> int:
 
     def setp(pct: int, ttl=15):
         pcts = [pct if i in chans else 0 for i in range(gpufans.FAN_COUNT)]
-        return link.command(gpufans.serial_line(pcts, ttl, 100))
+        return link.command(gpufans.serial_line(pcts, ttl, 100, fans=wired))
 
     print(f"Opening {a.port} (the board resets: fans 100 % for ~2 s)...")
     st = link.command("STATUS")
     print(f"1. Firmware {st.get('fw')}, link {st.get('link')}, mode {st.get('mode')}")
-    check(tuple(int(x) for x in str(st.get("fw", "0")).split(".")[:2]) >= (1, 4), "firmware 1.4.0 or newer")
+    fw = tuple(int(x) for x in str(st.get("fw", "0")).split(".")[:2])
+    check(fw >= (1, 4), "firmware 1.4.0 or newer")
+    if fw >= (1, 5):                                   # 1.5.0 stores which channels have a fan
+        st = link.command(f"FANS {wired}")
+        print(f"   fans wired: {[i + 1 for i, w in enumerate(st.get('wired') or []) if w]}")
+        check([bool(w) for w in st.get("wired") or []] == [i in chans for i in range(gpufans.FAN_COUNT)],
+              f"ESP32 stored fans wired = {wired}")
+    else:
+        print("   (1.4.0: empty channels get 20 % PWM; 1.5.0 turns them off)")
 
     print("2. Self-test (~36 s)...")
     link.command("SELFTEST")

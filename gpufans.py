@@ -163,7 +163,13 @@ class SerialLink:
 _links = {}
 
 
-def serial_line(pct, ttl: int, failsafe: int, temp=None) -> str:
+def fans_arg(s: dict) -> str:
+    """gpu_fans_fitted as the firmware's fans= key ("1" or "1,2"); 1.5.0+ stores it
+    and stops driving or judging empty channels. Older firmware ignores it."""
+    return ",".join(str(i + 1) for i in sorted(fitted(s)))
+
+
+def serial_line(pct, ttl: int, failsafe: int, temp=None, fans=None) -> str:
     pcts = list(pct) if isinstance(pct, (list, tuple)) else None
     parts = [f"pct={int(max(pcts) if pcts else pct)}"]
     if pcts:
@@ -171,10 +177,12 @@ def serial_line(pct, ttl: int, failsafe: int, temp=None) -> str:
     parts += [f"ttl={int(ttl)}", f"fs={int(failsafe)}"]
     if temp is not None:
         parts.append(f"t={temp:.1f}")
+    if fans:
+        parts.append(f"fans={fans}")
     return "SET " + " ".join(parts)
 
 
-def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.0) -> dict:
+def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.0, fans=None) -> dict:
     """pct: one speed for all fans, or a list (one per fan): then pct= is the
     highest (older firmware) and pcts= carries each fan's own. host is an
     address (HTTP) or a serial port (/dev/..., USB)."""
@@ -182,13 +190,15 @@ def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.
         link = _links.get(host)
         if link is None:
             link = _links[host] = SerialLink(host)
-        return link.command(serial_line(pct, ttl, failsafe, temp), timeout)
+        return link.command(serial_line(pct, ttl, failsafe, temp, fans), timeout)
     pcts = list(pct) if isinstance(pct, (list, tuple)) else None
     q = {"pct": int(max(pcts) if pcts else pct), "ttl": int(ttl), "fs": int(failsafe)}
     if pcts:
         q["pcts"] = ",".join(str(int(p)) for p in pcts)
     if temp is not None:
         q["t"] = f"{temp:.1f}"
+    if fans:
+        q["fans"] = fans
     req = urllib.request.Request(f"http://{host}/set?{urllib.parse.urlencode(q)}", data=b"", method="POST",
                                  headers={"X-Token": TOKEN})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -249,7 +259,8 @@ class GpuFans:
             t0 = time.time()
             try:
                 self.esp = self.sender(s["gpu_fans_host"].strip(), wire_pcts(pcts, s),
-                                       int(s["gpu_fans_ttl_sec"]), s["gpu_fans_failsafe_pct"], temp)
+                                       int(s["gpu_fans_ttl_sec"]), s["gpu_fans_failsafe_pct"], temp,
+                                       fans=fans_arg(s))
                 ok, self.fails, self.error = True, 0, None
             except (OSError, urllib.error.URLError, ValueError) as e:
                 ok, self.error = False, str(getattr(e, "reason", e))[:200]

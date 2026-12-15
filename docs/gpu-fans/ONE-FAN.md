@@ -5,7 +5,11 @@ then running in the ML350 with fan-bridge. The second fan drops in later with
 two settings and two wires.
 
 Needs fan-bridge on ILO-AMD with `gpu_fans_fitted` (this branch) and ESP32
-firmware **1.4.0** (`esp32/firmware/jbod-fans-1.4.0-esp32.bin`).
+firmware **1.5.0** (`esp32/firmware/jbod-fans-1.5.0-esp32.bin`). 1.5.0 stores
+which fans are wired (`fans=1`): empty headers get no PWM and are never called
+stalled, even when fan-bridge is down and the board runs the failsafe. 1.4.0
+also works (fan-bridge sends 0 to empty channels), but empty headers then
+idle at 20 % PWM and read "stalled" in failsafe.
 
 ## Parts for today
 
@@ -49,8 +53,15 @@ What goes wrong:
 
 ## 1. Bench test (desk, not in the server)
 
-1. Flash 1.4.0 if the board isn't on it yet: https://espressif.github.io/esptool-js/
-   in Chrome, the `-esp32.bin` at address **0x0**.
+1. Flash 1.5.0: https://espressif.github.io/esptool-js/ in Chrome, the
+   `jbod-fans-1.5.0-esp32.bin` at address **0x0** (or
+   `esptool --chip esp32 write-flash 0x0 jbod-fans-1.5.0-esp32.bin`). Flashing
+   the full image at 0x0 wipes the saved settings (failsafe, token, Wi-Fi), so
+   the board starts fresh. The banner then says `jbod-fans 1.5.0, failsafe 80%,
+   fans wired: 1 2 3` until the bench test sets it to `1`.
+   Checking a board that has already run against the full image always shows a
+   digest mismatch (settings live inside that span); compare the app
+   partition at 0x10000 with the `-ota.bin` instead.
 2. Wire the fan as above, but 12 V from the bench supply. Join its GND to the ESP32.
 3. ESP32 USB into a Linux PC (or the server). Find the port:
    `ls /dev/serial/by-id/`

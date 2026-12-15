@@ -17,7 +17,7 @@ def test_sends_min_ttl_and_failsafe_then_drops_the_link_after_three_failures():
                  "gpu_fans_ttl_sec": 5})
     calls, down = [], {"v": False}
 
-    def sender(host, pct, ttl, fs, temp=None):
+    def sender(host, pct, ttl, fs, temp=None, fans=None):
         if down["v"]:
             raise OSError("no route")
         calls.append((host, pct, ttl, fs))
@@ -161,6 +161,8 @@ def test_one_fan_wired_sends_zero_to_empty_channels_so_they_never_read_as_stalle
     assert gpufans.fitted({"gpu_fans_fitted": ""}) == {0, 1, 2}    # empty or junk = all three
     assert gpufans.fitted({"gpu_fans_fitted": "9, x"}) == {0, 1, 2}
     assert gpufans.wire_pcts([10, 80, 30], {**s, "gpu_fans_fitted": "1,2,3"}) == [25, 80, 30]
+    assert gpufans.fans_arg(s) == "1" and gpufans.fans_arg({"gpu_fans_fitted": "2,1"}) == "1,2"
+    assert gpufans.serial_line([25, 0, 0], 15, 100, fans="1").endswith("fans=1")   # firmware 1.5.0 keeps it
 
 
 def test_card_without_a_fan_makes_ilo_follow_its_curve():
