@@ -6,6 +6,9 @@ optional exhaust probe, and falls back to safe speeds on its own.
 
 ## GPU fans (one fan per MI50, firmware 1.3.0+)
 
+First time, or fewer fans than cards: follow [docs/gpu-fans/ONE-FAN.md](../docs/gpu-fans/ONE-FAN.md)
+(wiring, `tools/gpufans_test.py` bench test, `gpu_fans_fitted`).
+
 The same board and firmware can drive a fan per GPU for fan-bridge's fan
 tiers: wire each GPU's ducted fan to its own PWM/tach pair (fan 1 = GPIO25 +
 GPIO32, fan 2 = GPIO26 + GPIO33, fan 3 = GPIO27 + GPIO35), give it its own name

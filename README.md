@@ -387,6 +387,17 @@ assist still looks at the hottest card and its own fan. Per-fan speeds need
 ESP32 firmware 1.3.0 (`POST /set?pcts=40,70,25`); 1.2.0 ignores them and runs
 every fan at the highest of them.
 
+Fewer fans than cards (bring-up with one fan): set `gpu_fans_fitted` to the
+channels that have a fan wired, e.g. `1`, and map only that card in
+`gpu_fans_cards`. What goes wrong without it: the empty channels are asked for
+25 % or more, read 0 rpm, and the firmware calls them stalled, which puts the
+real fan at 100 % for good. With it, empty channels are sent 0 (the firmware
+runs 20 % into nothing and never judges a stall under 25 %). A card with no fan
+of its own (not mapped, or mapped to an empty channel) makes iLO's chassis fans
+follow that card's curve, with the usual hold and step-down, on top of the
+assist. The dashboard says "card2 has no fan (iLO cools it)". When the second
+fan is in, set `gpu_fans_fitted` to `1,2` and map the second card.
+
 Over USB instead of Wi-Fi (the ML350 has none): flash firmware 1.4.0, plug the
 ESP32 into a server USB port, and set `gpu_fans_host` to its port as the
 container sees it, e.g.

@@ -13,7 +13,10 @@ Fail-safe, twice over:
 Each fan can follow its own card: gpu_fans_cards maps cards (PCI address) to
 the ESP32's fan channels, e.g. "0000:88:00.0=1, 0000:b1:00.0=2". A mapped
 fan runs that card's curve; unmapped channels (and every channel when the map
-is empty) run the hottest card's speed. The ESP32 has a PWM and a tach pin per
+is empty) run the hottest card's speed. gpu_fans_fitted lists the channels
+with a fan wired ("1" while there is only one): empty channels are sent 0 so
+the ESP32 doesn't call them stalled, and a card whose channel is empty counts
+as having no fan, so iLO's chassis fans follow that card's curve. The ESP32 has a PWM and a tach pin per
 fan; firmware 1.3.0+ takes one speed per fan (pcts=), older firmware gets
 the highest of them for all fans (pct=), which is never too little.
 
@@ -56,6 +59,30 @@ def card_map(s: dict) -> dict:
         if pci and ch.isdigit() and 1 <= int(ch) <= FAN_COUNT:
             out[pci] = int(ch) - 1
     return out
+
+
+def fitted(s: dict) -> set:
+    """gpu_fans_fitted "1,2" -> {0, 1}: the channels that have a fan wired.
+    Empty or unreadable = all three."""
+    out = {int(p) - 1 for p in (s.get("gpu_fans_fitted") or "").replace(";", ",").split(",")
+           if p.strip().isdigit() and 1 <= int(p) <= FAN_COUNT}
+    return out or set(range(FAN_COUNT))
+
+
+def fitted_map(s: dict) -> dict:
+    """card_map with only the cards whose channel has a fan. A card mapped to an
+    empty channel has no fan of its own, so iLO cools it (loop.PerCardFans.unfanned)."""
+    ch = fitted(s)
+    return {pci: c for pci, c in card_map(s).items() if c in ch}
+
+
+def wire_pcts(pcts: list, s: dict) -> list:
+    """What goes to the ESP32: fitted channels never below gpu_fans_min_pct,
+    empty channels 0. The firmware runs 0 at its 20 % minimum and only calls a
+    fan stalled when asked for 25 % or more, so an empty header never reads as a
+    stall (which would put the real fans at 100 %)."""
+    ch = fitted(s)
+    return [max(int(p), s["gpu_fans_min_pct"]) if i in ch else 0 for i, p in enumerate(pcts)]
 
 
 def is_serial(host: str) -> bool:
@@ -221,7 +248,7 @@ class GpuFans:
             pct, pcts, detect_ts, temp = last
             t0 = time.time()
             try:
-                self.esp = self.sender(s["gpu_fans_host"].strip(), [max(p, s["gpu_fans_min_pct"]) for p in pcts],
+                self.esp = self.sender(s["gpu_fans_host"].strip(), wire_pcts(pcts, s),
                                        int(s["gpu_fans_ttl_sec"]), s["gpu_fans_failsafe_pct"], temp)
                 ok, self.fails, self.error = True, 0, None
             except (OSError, urllib.error.URLError, ValueError) as e:
@@ -243,6 +270,7 @@ class GpuFans:
 DEFAULTS = {
     "gpu_fans_host": "",            # ESP32 for the GPU fans: address, or USB port (/dev/gpu-fans); empty = no tiers
     "gpu_fans_cards": "",           # "0000:88:00.0=1, 0000:b1:00.0=2": each card's own fan channel
+    "gpu_fans_fitted": "1,2,3",     # channels with a fan wired; "1" while only fan 1 is in
     "gpu_fans_min_pct": 25,         # never below this while fan-bridge runs them
     "gpu_fans_failsafe_pct": 100,   # the ESP32 runs this when it stops hearing from us
     "gpu_fans_ttl_sec": 15,
@@ -251,6 +279,7 @@ DEFAULTS = {
 SCHEMA = {
     "gpu_fans_host": (str, None, 120),
     "gpu_fans_cards": (str, None, 200),
+    "gpu_fans_fitted": (str, None, 20),
     "gpu_fans_min_pct": (int, 0, 100),
     "gpu_fans_failsafe_pct": (int, 30, 100),
     "gpu_fans_ttl_sec": (float, 5, 120),

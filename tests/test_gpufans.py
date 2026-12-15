@@ -150,3 +150,33 @@ def test_usb_serial_link_times_out_and_reopens():
     threading.Thread(target=_fake_esp, args=(master, seen), daemon=True).start()
     assert link.command("SET pct=50")["pct"] == 70
     assert opened == ["/dev/gpu-fans", "/dev/gpu-fans"]
+
+
+def test_one_fan_wired_sends_zero_to_empty_channels_so_they_never_read_as_stalled():
+    s = {**config.load(), "gpu_fans_min_pct": 25, "gpu_fans_fitted": "1",
+         "gpu_fans_cards": "0000:88:00.0=1, 0000:b1:00.0=2"}
+    assert gpufans.fitted(s) == {0}
+    assert gpufans.wire_pcts([10, 80, 80], s) == [25, 0, 0]       # firmware: 0 -> 20 %, below its 25 % stall check
+    assert gpufans.fitted_map(s) == {"0000:88:00.0": 0}            # card2's channel is empty: no fan of its own
+    assert gpufans.fitted({"gpu_fans_fitted": ""}) == {0, 1, 2}    # empty or junk = all three
+    assert gpufans.fitted({"gpu_fans_fitted": "9, x"}) == {0, 1, 2}
+    assert gpufans.wire_pcts([10, 80, 30], {**s, "gpu_fans_fitted": "1,2,3"}) == [25, 80, 30]
+
+
+def test_card_without_a_fan_makes_ilo_follow_its_curve():
+    import loop
+    s = {**config.load(), "thresholds": [[60, 20], [70, 40], [78, 60], [84, 80], [90, 100], [96, 100]],
+         "gpu_fans_min_pct": 25, "predict_sec": 0, "hold_sec": 30, "step_down_sec": 10, "step_down_pct": 10,
+         "min_fan_pct": 0, "mem_offset_c": None}
+    gpus = [{"card": "card1", "pci": "0000:88:00.0", "fan_curve_c": 70.0, "memory_c": 60.0},
+            {"card": "card2", "pci": "0000:b1:00.0", "fan_curve_c": 84.0, "memory_c": 60.0}]
+    pc = loop.PerCardFans()
+    pct, st = pc.unfanned(gpus, {"0000:88:00.0": 0}, 90, 0, s)
+    assert pct == 80 and st["card"] == "card2" and st["temp"] == 84.0
+    gpus[1]["fan_curve_c"] = 65.0                                   # cools: holds, then steps down
+    assert pc.unfanned(gpus, {"0000:88:00.0": 0}, 40, 5, s)[0] == 80
+    assert pc.unfanned(gpus, {"0000:88:00.0": 0}, 40, 36, s)[0] == 70
+    assert pc.unfanned(gpus, {"0000:88:00.0": 0}, 60, 37, s, failsafe=True)[0] == 60
+    both = {"0000:88:00.0": 0, "0000:b1:00.0": 1}
+    assert pc.unfanned(gpus, both, 60, 38, s) == (None, None)      # every card has a fan
+    assert pc.unfanned(gpus, {}, 60, 38, s) == (None, None)        # no map: nothing to tell apart
