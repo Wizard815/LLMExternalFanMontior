@@ -14,7 +14,7 @@ RUN pip3 install --no-cache-dir --break-system-packages requests flask gunicorn 
 
 WORKDIR /app
 COPY config.py ilo_fan.py loop.py app.py perf.py mclk.py jbod.py power.py metrics.py models.py guard.py heat.py evidence.py assist.py gpufans.py /app/
-COPY tools/ilo_probe.py /app/tools/ilo_probe.py
+COPY tools/ilo_probe.py tools/gpufans_test.py /app/tools/
 COPY static /app/static
 
 # Settings persist here -- mount this as a volume so edits survive restarts.

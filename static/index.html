@@ -304,7 +304,7 @@ const FIELDS = [
     ['remember_sec', 'Remember', 's'], ['min_fan_pct', 'Idle minimum', '%'], ['ilo_baseline_pct', 'iLO on its own (0 = learn)', '%']]],
   ['Fan tiers (GPU fans + iLO assist)', 'Needs GPU fans on an ESP32 (same firmware as the JBOD fans, 1.3.0+ for a fan per card) at “GPU fans ESP32”. Fan per card: which ESP32 fan channel (1-3) cools which card, as “0000:88:00.0=1, 0000:b1:00.0=2”; each then follows its own card’s curve. Empty: every GPU fan runs the hottest card’s speed. On: the curve drives the GPU fans, and iLO’s chassis fans are the assist. Assist mode: iLO steps in once a card is at “Start” and the GPU fans are at “GPU fan at”, from “Start at” to 100% at “Full”, and steps down once the card is under “Release” for the hold time. Own curve mode: iLO follows its own curve (°C:%, 6 points). If the ESP32 can’t be reached, iLO follows the curve again and the ESP32 runs its failsafe speed by itself.', [
     ['assist_enabled', 'Enabled (tiers)', 'bool'], ['assist_mode', 'Mode', 'select:assist,curve'],
-    ['gpu_fans_host', 'GPU fans ESP32 (address or USB port)', 'text'], ['gpu_fans_cards', 'Fan per card (pci=ch)', 'text'], ['gpu_fans_min_pct', 'GPU fans never below', '%'], ['gpu_fans_failsafe_pct', 'ESP32 failsafe', '%'],
+    ['gpu_fans_host', 'GPU fans ESP32 (address or USB port)', 'text'], ['gpu_fans_cards', 'Fan per card (pci=ch)', 'text'], ['gpu_fans_fitted', 'Fans wired (channels, e.g. 1 or 1,2)', 'text'], ['gpu_fans_min_pct', 'GPU fans never below', '%'], ['gpu_fans_failsafe_pct', 'ESP32 failsafe', '%'],
     ['assist_start_c', 'Start', 'temp'], ['assist_full_c', 'Full', 'temp'], ['assist_release_c', 'Release under', 'temp'],
     ['assist_gpu_fan_pct', 'GPU fan at', '%'], ['assist_min_pct', 'Start at', '%'], ['system_thresholds', 'Own curve (°C:%)', 'curve']]],
   ['Heat ease', 'When the fans are already uncapped (with tiers: the GPU fans and the iLO assist both at 100%) and a card stays over “Strained” for the wait time (or at once at “Hard”), clocks are unpinned, then the top HBM state is dropped; back after the relax time cool.', [
@@ -474,7 +474,7 @@ function renderStatus() {
   const m = st.mclk || {};
   const asst = st.assist_phase && st.assist_phase !== 'off'
     ? (st.tiers ? ((st.gpu_fan_cards || []).length
-        ? 'GPU fans: ' + st.gpu_fan_cards.map(c => `fan ${c.ch} ${c.card || c.pci} ${c.pct}%${c.temp != null ? ' at ' + tf(c.temp) + U() : ''}`).join(', ')
+        ? 'GPU fans: ' + st.gpu_fan_cards.map(c => `fan ${c.ch} ${c.card || c.pci} ${c.pct}%${c.temp != null ? ' at ' + tf(c.temp) + U() : ''}`).join(', ') + (st.gpu_fan_unfanned ? `, ${st.gpu_fan_unfanned.card || 'a card'} has no fan (iLO cools it)` : '')
         : `GPU fans ${fmt(st.gpu_fan_pct)}%`) + ` · iLO assist: ${st.assist_pct ? st.assist_pct + '% (' + st.assist_phase + ')' : 'off'}${st.assist_why ? ', ' + cText(st.assist_why) : ''}`
        : `Fan tiers waiting: ${(st.gpu_fans || {}).error ? 'GPU fans ESP32 unreachable (' + (st.gpu_fans || {}).error + ')' : 'set the GPU fans ESP32'}; iLO follows the curve`) : '';
   const heatTxt = Object.entries(st.heat || {}).filter(([, h]) => h.level).map(([p, h]) => `${p} ${h.name}`).join(', ');

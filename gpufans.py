@@ -13,7 +13,10 @@ Fail-safe, twice over:
 Each fan can follow its own card: gpu_fans_cards maps cards (PCI address) to
 the ESP32's fan channels, e.g. "0000:88:00.0=1, 0000:b1:00.0=2". A mapped
 fan runs that card's curve; unmapped channels (and every channel when the map
-is empty) run the hottest card's speed. The ESP32 has a PWM and a tach pin per
+is empty) run the hottest card's speed. gpu_fans_fitted lists the channels
+with a fan wired ("1" while there is only one): empty channels are sent 0 so
+the ESP32 doesn't call them stalled, and a card whose channel is empty counts
+as having no fan, so iLO's chassis fans follow that card's curve. The ESP32 has a PWM and a tach pin per
 fan; firmware 1.3.0+ takes one speed per fan (pcts=), older firmware gets
 the highest of them for all fans (pct=), which is never too little.
 
@@ -56,6 +59,30 @@ def card_map(s: dict) -> dict:
         if pci and ch.isdigit() and 1 <= int(ch) <= FAN_COUNT:
             out[pci] = int(ch) - 1
     return out
+
+
+def fitted(s: dict) -> set:
+    """gpu_fans_fitted "1,2" -> {0, 1}: the channels that have a fan wired.
+    Empty or unreadable = all three."""
+    out = {int(p) - 1 for p in (s.get("gpu_fans_fitted") or "").replace(";", ",").split(",")
+           if p.strip().isdigit() and 1 <= int(p) <= FAN_COUNT}
+    return out or set(range(FAN_COUNT))
+
+
+def fitted_map(s: dict) -> dict:
+    """card_map with only the cards whose channel has a fan. A card mapped to an
+    empty channel has no fan of its own, so iLO cools it (loop.PerCardFans.unfanned)."""
+    ch = fitted(s)
+    return {pci: c for pci, c in card_map(s).items() if c in ch}
+
+
+def wire_pcts(pcts: list, s: dict) -> list:
+    """What goes to the ESP32: fitted channels never below gpu_fans_min_pct,
+    empty channels 0. The firmware runs 0 at its 20 % minimum and only calls a
+    fan stalled when asked for 25 % or more, so an empty header never reads as a
+    stall (which would put the real fans at 100 %)."""
+    ch = fitted(s)
+    return [max(int(p), s["gpu_fans_min_pct"]) if i in ch else 0 for i, p in enumerate(pcts)]
 
 
 def is_serial(host: str) -> bool:
@@ -136,7 +163,13 @@ class SerialLink:
 _links = {}
 
 
-def serial_line(pct, ttl: int, failsafe: int, temp=None) -> str:
+def fans_arg(s: dict) -> str:
+    """gpu_fans_fitted as the firmware's fans= key ("1" or "1,2"); 1.5.0+ stores it
+    and stops driving or judging empty channels. Older firmware ignores it."""
+    return ",".join(str(i + 1) for i in sorted(fitted(s)))
+
+
+def serial_line(pct, ttl: int, failsafe: int, temp=None, fans=None) -> str:
     pcts = list(pct) if isinstance(pct, (list, tuple)) else None
     parts = [f"pct={int(max(pcts) if pcts else pct)}"]
     if pcts:
@@ -144,10 +177,12 @@ def serial_line(pct, ttl: int, failsafe: int, temp=None) -> str:
     parts += [f"ttl={int(ttl)}", f"fs={int(failsafe)}"]
     if temp is not None:
         parts.append(f"t={temp:.1f}")
+    if fans:
+        parts.append(f"fans={fans}")
     return "SET " + " ".join(parts)
 
 
-def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.0) -> dict:
+def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.0, fans=None) -> dict:
     """pct: one speed for all fans, or a list (one per fan): then pct= is the
     highest (older firmware) and pcts= carries each fan's own. host is an
     address (HTTP) or a serial port (/dev/..., USB)."""
@@ -155,13 +190,15 @@ def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.
         link = _links.get(host)
         if link is None:
             link = _links[host] = SerialLink(host)
-        return link.command(serial_line(pct, ttl, failsafe, temp), timeout)
+        return link.command(serial_line(pct, ttl, failsafe, temp, fans), timeout)
     pcts = list(pct) if isinstance(pct, (list, tuple)) else None
     q = {"pct": int(max(pcts) if pcts else pct), "ttl": int(ttl), "fs": int(failsafe)}
     if pcts:
         q["pcts"] = ",".join(str(int(p)) for p in pcts)
     if temp is not None:
         q["t"] = f"{temp:.1f}"
+    if fans:
+        q["fans"] = fans
     req = urllib.request.Request(f"http://{host}/set?{urllib.parse.urlencode(q)}", data=b"", method="POST",
                                  headers={"X-Token": TOKEN})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -221,8 +258,9 @@ class GpuFans:
             pct, pcts, detect_ts, temp = last
             t0 = time.time()
             try:
-                self.esp = self.sender(s["gpu_fans_host"].strip(), [max(p, s["gpu_fans_min_pct"]) for p in pcts],
-                                       int(s["gpu_fans_ttl_sec"]), s["gpu_fans_failsafe_pct"], temp)
+                self.esp = self.sender(s["gpu_fans_host"].strip(), wire_pcts(pcts, s),
+                                       int(s["gpu_fans_ttl_sec"]), s["gpu_fans_failsafe_pct"], temp,
+                                       fans=fans_arg(s))
                 ok, self.fails, self.error = True, 0, None
             except (OSError, urllib.error.URLError, ValueError) as e:
                 ok, self.error = False, str(getattr(e, "reason", e))[:200]
@@ -243,6 +281,7 @@ class GpuFans:
 DEFAULTS = {
     "gpu_fans_host": "",            # ESP32 for the GPU fans: address, or USB port (/dev/gpu-fans); empty = no tiers
     "gpu_fans_cards": "",           # "0000:88:00.0=1, 0000:b1:00.0=2": each card's own fan channel
+    "gpu_fans_fitted": "1,2,3",     # channels with a fan wired; "1" while only fan 1 is in
     "gpu_fans_min_pct": 25,         # never below this while fan-bridge runs them
     "gpu_fans_failsafe_pct": 100,   # the ESP32 runs this when it stops hearing from us
     "gpu_fans_ttl_sec": 15,
@@ -251,6 +290,7 @@ DEFAULTS = {
 SCHEMA = {
     "gpu_fans_host": (str, None, 120),
     "gpu_fans_cards": (str, None, 200),
+    "gpu_fans_fitted": (str, None, 20),
     "gpu_fans_min_pct": (int, 0, 100),
     "gpu_fans_failsafe_pct": (int, 30, 100),
     "gpu_fans_ttl_sec": (float, 5, 120),
