@@ -4,7 +4,7 @@ State on 2026-12-24.
 
 ## What this is
 
-Drives server fans from MI50 temperatures, and gives Argos an API for GPU power caps (`/api/power`). It also has ESP32 firmware for the drive-bay and GPU fans. Default branch: `ILO-AMD`. License: PolyForm Shield 1.0.0.
+Drives server fans from MI50 temperatures, and gives Argos an API for GPU power caps (`/api/power`). It also has ESP32 firmware for the drive-bay and GPU fans. Default branch: `ILO-AMD`. License: PolyForm Shield 1.0.0 on `ILO-AMD` and the branches built from it. `ATX-AMD`, `ILO-CUDA`, `pre-mclk` and `temp` still say MIT.
 
 ## State
 
