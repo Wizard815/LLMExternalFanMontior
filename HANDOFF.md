@@ -5,12 +5,13 @@ For any model or person picking this repo up without the earlier chats. Written 
 Fan control for the servers and the GPU fans.
 
 ## Read first
+- **Read the longer notes too:** this repo's branch `handoff` has its own `HANDOFF.md` with branches, build steps and ordered tasks.
 - `README.md`, `docs/`; PR 4 adds `docs/gpu-fans/ONE-FAN.md`.
 - Handoff share: `threads/mi50-fan-demo.md`, `memory/servers-and-fans.md`.
 
 ## Where things stand
 - Three separate branches: `ILO-AMD` (default), `ATX-AMD`, `ILO-CUDA`.
-- PR 4: firmware 1.5.0 for the ESP32 GPU fans. One fan passed on the bench.
+- PR 4: firmware 1.5.0 for the ESP32 GPU fans. One fan passed on a real board on the bench (newer than what the branch note says).
 
 ## Next steps
 - After Wizard fits the fan: test the fan following the card's temperature, then pull the USB lead and check it goes to 100%.
