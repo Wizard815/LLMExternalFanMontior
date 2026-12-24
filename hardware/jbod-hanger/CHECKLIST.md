@@ -110,7 +110,7 @@ Choices that matter:
 
 ## 5. Bench test the electronics (1 h, before anything goes in the rack)
 
-- [ ] Flash `esp32/firmware/jbod-fans-1.4.0-esp32.bin` at 0x0 and do the Wi-Fi setup page ([build guide §5](../../docs/jbod/GUIDE.md#5-flash-the-esp32)). The serial monitor (115200) shows `exhaust probe: found` and the IP address. Give that IP a DHCP reservation.
+- [ ] Flash `esp32/firmware/jbod-fans-1.5.0-esp32.bin` at 0x0 and do the Wi-Fi setup page ([build guide §5](../../docs/jbod/GUIDE.md#5-flash-the-esp32)). The serial monitor (115200) shows `exhaust probe: found` and the IP address. Give that IP a DHCP reservation.
 - [ ] Power up with all three fans connected: 100 % for 2 s, then 80 % (failsafe).
 - [ ] In the dashboard: Behaviour → JBOD fans → enable and enter the ESP32's address. The link shows "ok" and the mode changes to "server".
 - [ ] **Self-test fans** (dashboard button, ~36 s). Every fan must say `ok`; each

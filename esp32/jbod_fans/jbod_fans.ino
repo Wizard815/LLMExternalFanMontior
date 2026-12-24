@@ -6,6 +6,9 @@
 //   POST /set?pct=45&ttl=30&fs=80&t=39      header X-Token: <API_TOKEN>
 //   POST /set?pcts=40,70,55&ttl=15&fs=100   one speed per fan (1.3.0+): a fan per GPU,
 //                                           each on its own card's curve; "-" = use pct
+//   POST /set?...&fans=1,2                   which channels have a fan wired (1.5.0+, stored
+//                                           in flash; default all three). Empty channels
+//                                           get no PWM and are never called stalled.
 //   GET  /status                            JSON (rpm, mode, probe, ...)
 //   POST /selftest                          header X-Token: ~36 s wiring check, results in /status
 //   GET  /setup, POST /setup                Wi-Fi / token / name (open on the setup AP, token on the LAN)
@@ -16,6 +19,7 @@
 //   SET pct=45 pcts=40,70,55 ttl=15 fs=100 t=81.2   same keys as /set, no token
 //   STATUS                                         status
 //   SELFTEST                                       start the wiring check
+//   FANS 1,2                                       set the wired channels only (1.5.0+)
 // Every reply is one line of JSON starting with '{'; other lines are debug
 // text. The first SET over USB closes the setup AP and turns Wi-Fi off until
 // the next reboot, unless Wi-Fi is set up too.
@@ -75,7 +79,7 @@ static const uint32_t SETUP_AP_AFTER_MS = 120000;   // can't join Wi-Fi for 2 mi
 #include <DallasTemperature.h>
 #endif
 
-#define FW_VERSION "1.4.0"
+#define FW_VERSION "1.5.0"
 
 // ---- pins ---------------------------------------------------------------
 static const int FAN_COUNT = 3;
@@ -118,6 +122,8 @@ static int cmdFan[3] = {-1, -1, -1};       // per-fan values from pcts= (-1 = us
 static uint32_t cmdAtMs = 0, ttlMs = DEFAULT_TTL_S * 1000;
 static float serverTempC = NAN;
 static int failsafePct = DEFAULT_FAILSAFE_PCT;
+static uint8_t wired = 0x7;                // bit i = fan i+1 has a fan on it (prefs "fans")
+static bool isWired(int i) { return wired & (1 << i); }
 static int appliedPct = 100;               // the highest fan's speed
 static int appliedFan[3] = {100, 100, 100};
 static const char *mode = "boot";
@@ -143,11 +149,13 @@ static int stRpm[3][FAN_COUNT];            // per level
 static int stOwn[FAN_COUNT];               // fan i alone at 100 %
 
 static int stPct(int step, int fan) {
+  if (!isWired(fan)) return 0;
   if (step < 3) return ST_LEVELS[step];
   return (step - 3 == fan) ? 100 : 30;
 }
 
 static const char *stVerdict(int i) {
+  if (!isWired(i)) return "not wired (skipped)";
   int r30 = stRpm[0][i], r100 = stRpm[2][i];
   if (r30 == 0 && r100 == 0) return "no tach signal: fan not spinning, or tach wire / 10k pull-up to 3.3 V missing";
   if (r30 > r100 * 1.2) return "speed falls as PWM rises: PWM is inverted, set PWM_INVERTED 1";
@@ -231,6 +239,8 @@ static String statusJson() {
   for (int i = 0; i < FAN_COUNT; i++) s += (i ? "," : "") + String(rpm[i]);
   s += "],\"stalled\":[";
   for (int i = 0; i < FAN_COUNT; i++) s += (i ? "," : "") + String(stalled[i] ? "true" : "false");
+  s += "],\"wired\":[";
+  for (int i = 0; i < FAN_COUNT; i++) s += (i ? "," : "") + String(isWired(i) ? "true" : "false");
   s += "],\"probe_c\":" + (isnan(probeC) ? String("null") : String(probeC, 1));
   s += ",\"server_temp_c\":" + (isnan(serverTempC) ? String("null") : String(serverTempC, 1));
   s += ",\"uptime_s\":" + String(now / 1000);
@@ -258,7 +268,25 @@ static String statusJson() {
 // One set command, from HTTP or USB. has/arg read its keys. Returns the HTTP
 // code; err gets the error JSON when it isn't 200.
 
+// "1,2" -> 0b011. 0 when nothing valid is listed (then nothing changes).
+static uint8_t parseFans(String v) {
+  uint8_t m = 0;
+  for (int i = 0; i < (int)v.length(); i++) {
+    char c = v[i];
+    if (c >= '1' && c <= '0' + FAN_COUNT) m |= 1 << (c - '1');
+  }
+  return m;
+}
+
+static void setWired(uint8_t m) {
+  if (!m || m == wired) return;
+  wired = m;
+  prefs.putUChar("fans", m);
+  for (int i = 0; i < FAN_COUNT; i++) { appliedFan[i] = -1; stalled[i] = false; lowSinceMs[i] = 0; }
+}
+
 static int applySet(HasFn has, ArgFn arg, String &err) {
+  if (has("fans")) setWired(parseFans(arg("fans")));
   if (!has("pct") && !has("pcts")) { err = "{\"error\":\"pct or pcts required\"}"; return 400; }
   int top = -1;
   int fan[FAN_COUNT];
@@ -455,7 +483,7 @@ static void updateRpm() {
     interrupts();
     rpm[i] = (int)(p * 60000UL / PULSES_PER_REV / dt);
     // Stall: asked to spin, isn't. Ignore the first seconds after boot.
-    if (stStep < 0 && appliedFan[i] >= STALL_MIN_PCT && rpm[i] < STALL_RPM && now > 10000) {
+    if (stStep < 0 && isWired(i) && appliedFan[i] >= STALL_MIN_PCT && rpm[i] < STALL_RPM && now > 10000) {
       if (!lowSinceMs[i]) lowSinceMs[i] = now;
       stalled[i] = now - lowSinceMs[i] >= STALL_AFTER_MS;
     } else {
@@ -511,7 +539,7 @@ static void control() {
     int p = pct;
     if (fresh && cmdFan[i] >= 0) p = max(cmdFan[i], local);
     if (anyStall) p = 100;
-    p = constrain(p, MIN_PCT, 100);
+    p = isWired(i) ? constrain(p, MIN_PCT, 100) : 0;   // empty header: no PWM
     if (p != appliedFan[i]) { appliedFan[i] = p; pwmWrite(i, p); }
     top = max(top, p);
   }
@@ -568,6 +596,10 @@ static void serialLine(String line) {
   String cmd = sp < 0 ? line : line.substring(0, sp);
   cmd.toUpperCase();
   if (cmd == "STATUS") { Serial.println(statusJson()); return; }
+  if (cmd == "FANS") {
+    setWired(parseFans(sp < 0 ? String() : line.substring(sp + 1)));
+    Serial.println(statusJson()); return;
+  }
   if (cmd == "SELFTEST") {
     if (stStep < 0) { stStep = 0; stStepAt = millis(); stDone = false; }
     Serial.println(statusJson()); return;
@@ -612,6 +644,8 @@ void setup() {
   }
   prefs.begin("jbodfans", false);
   failsafePct = constrain(prefs.getInt("fs", DEFAULT_FAILSAFE_PCT), 30, 100);
+  wired = prefs.getUChar("fans", 0x7) & 0x7;
+  if (!wired) wired = 0x7;
   loadConfig();
 
 #if USE_EXHAUST_PROBE
@@ -656,7 +690,8 @@ void setup() {
     http.send(404, "application/json", "{\"error\":\"not found\"}");
   });
   http.begin();
-  Serial.printf("jbod-fans %s, failsafe %d%%\n", FW_VERSION, failsafePct);
+  Serial.printf("jbod-fans %s, failsafe %d%%, fans wired:%s%s%s\n", FW_VERSION, failsafePct,
+                isWired(0) ? " 1" : "", isWired(1) ? " 2" : "", isWired(2) ? " 3" : "");
 }
 
 void loop() {

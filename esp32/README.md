@@ -6,6 +6,9 @@ optional exhaust probe, and falls back to safe speeds on its own.
 
 ## GPU fans (one fan per MI50, firmware 1.3.0+)
 
+First time, or fewer fans than cards: follow [docs/gpu-fans/ONE-FAN.md](../docs/gpu-fans/ONE-FAN.md)
+(wiring, `tools/gpufans_test.py` bench test, `gpu_fans_fitted`).
+
 The same board and firmware can drive a fan per GPU for fan-bridge's fan
 tiers: wire each GPU's ducted fan to its own PWM/tach pair (fan 1 = GPIO25 +
 GPIO32, fan 2 = GPIO26 + GPIO33, fan 3 = GPIO27 + GPIO35), give it its own name
@@ -17,12 +20,14 @@ every fan: no command for `ttl` s puts them all at the failsafe speed (100 %
 for GPU fans), and a stalled fan puts the others at 100 %. Firmware 1.2.0
 ignores `pcts` and runs every fan at `pct`.
 
-### Over USB (firmware 1.4.0, servers with no Wi-Fi)
+### Over USB (firmware 1.4.0+, servers with no Wi-Fi)
 
 Skip the Wi-Fi setup. Plug the ESP32's USB port into the server and set
 `gpu_fans_host` to `/hostdev/serial/by-id/usb-...` (see the main README).
 Commands are lines at 115200 baud: `SET pct=45 pcts=40,70,- ttl=15 fs=100`,
-`STATUS`, `SELFTEST`. Each answer is one JSON line starting with `{`; anything
+`STATUS`, `SELFTEST`, and on 1.5.0 `FANS 1,2` (which channels have a fan; also
+`fans=` on `SET` and `/set`, stored in flash). Empty channels get no PWM and are
+never called stalled. Each answer is one JSON line starting with `{`; anything
 else is debug text. The first `SET` over USB closes the setup AP and turns
 the radio off until the next reboot (unless Wi-Fi is set up too).
 
@@ -92,9 +97,9 @@ Everything fits on a 7 × 9 cm perfboard, which screws onto the shelf in
 
 ## Flashing
 
-**Prebuilt (no toolchain):** flash `firmware/jbod-fans-1.4.0-esp32.bin` at address
+**Prebuilt (no toolchain):** flash `firmware/jbod-fans-1.5.0-esp32.bin` at address
 **0x0**, from https://espressif.github.io/esptool-js/ in Chrome/Edge or with
-`esptool --chip esp32 write-flash 0x0 firmware/jbod-fans-1.4.0-esp32.bin`.
+`esptool --chip esp32 write-flash 0x0 firmware/jbod-fans-1.5.0-esp32.bin`.
 The full steps are in the [build guide](../docs/jbod/GUIDE.md#5-flash-the-esp32).
 
 **First boot:** join the Wi-Fi network `jbod-fans-setup` (password `jbodfans`)

@@ -485,6 +485,31 @@ class PerCardFans:
                         "phase": "minimum" if phase == "ilo" else phase})
         return pcts, per
 
+    def unfanned(self, gpus: list, cmap: dict, hottest_pct: int, now: float, s: dict,
+                 busy=False, idle=False, failsafe=False):
+        """Cards with no fan of its own (not in cmap, or mapped to an empty channel)
+        while other cards have one: iLO's chassis fans are all they have, so iLO
+        follows the hottest of them on the curve, with hold and step-down.
+        -> (pct, {"card", "temp", "phase"}) or (None, None) when every card has a fan."""
+        if not cmap:
+            return None, None
+        rest = [g for g in gpus if (g.get("pci") or "").lower() not in cmap]
+        if not rest:
+            return None, None
+        ctl = self.ctls.setdefault("_unfanned", FloorController())
+        ct = curve_temp(rest, s["mem_offset_c"])
+        if failsafe or not ct:
+            pct, phase = hottest_pct, ("failsafe" if failsafe else "no sensor: hottest card's speed")
+        else:
+            rate = self.trends.setdefault("_unfanned", Trend()).add(now, ct["temp"])
+            ahead = predict(ct["temp"], rate, s)
+            want = min(curve_pct(ahead, s["thresholds"]), curve_pct(ct["temp"], s["thresholds"]) + s["max_step_pct"])
+            pct, phase, _, _ = ctl.decide_curve(want, now, s, rising=rate >= RISING_C_PER_S and want > 0,
+                                                busy=busy, idle=idle)
+        ctl.commit(pct)
+        return pct, {"card": ct.get("card") if ct else None,
+                     "temp": round(ct["temp"], 1) if ct else None, "phase": phase}
+
     def commit(self, cmap: dict, pcts: list) -> None:
         for pci, ch in cmap.items():
             if pci in self.ctls:
@@ -627,7 +652,7 @@ def run_forever(ilo) -> None:
             if not r["ok"]:
                 _log(f"GPU fans: setting {r['pcts']}% failed ({gfans.error}).")
                 continue
-            cmap = gpufans.card_map(s)
+            cmap = gpufans.fitted_map(s)
             if cmap and r["pcts"] != gpu_pcts:
                 per_card.commit(cmap, r["pcts"])
                 _log("GPU fans: " + ", ".join(f"fan {ch + 1} ({pci}) {max(r['pcts'][ch], s['gpu_fans_min_pct'])}%"
@@ -757,8 +782,9 @@ def run_forever(ilo) -> None:
             desired = capped
             reason = f"{reason}; capped at {capped}%"
         detect = ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None
+        unf_pct, unf_state = None, None
         if tiers:
-            cmap = gpufans.card_map(s)
+            cmap = gpufans.fitted_map(s)
             if cmap:
                 pcts, per_card_state = per_card.decide(gpus, cmap, desired, now, s, busy=busy, idle=idle,
                                                        failsafe=phase == "failsafe")
@@ -774,6 +800,14 @@ def run_forever(ilo) -> None:
                 gfans.request(desired, detect, temp, pcts)
             a_pct, a_phase, a_why = asst.decide(temp, gpu_fan, now, s, failsafe=phase == "failsafe")
             ilo_want, ilo_main = max(a_pct, s["min_fan_pct"]), False
+            # A card with no fan of its own (only one fan wired so far): iLO follows its curve.
+            unf_pct, unf_state = per_card.unfanned(gpus, cmap, desired, now, s, busy=busy, idle=idle,
+                                                   failsafe=phase == "failsafe")
+            if unf_pct is not None and unf_pct > ilo_want:
+                ilo_want = unf_pct
+                a_why = (f"{a_why}; " if a_why else "") + (
+                    f"{unf_state['card'] or 'a card'} has no GPU fan: iLO follows its curve "
+                    f"({unf_state['temp']}\u00b0C \u2192 {unf_pct}%)")
         else:
             gpu_fan = None
             asst.decide(None, None, now, {**s, "assist_enabled": False})
@@ -828,6 +862,7 @@ def run_forever(ilo) -> None:
                 tiers=tiers, assist_pct=a_pct, assist_phase=a_phase, assist_why=a_why,
                 gpu_fan_pct=gpu_fan, gpu_fans=gfans.snapshot() if gfans.configured(s) else {},
                 gpu_fan_cards=per_card_state if tiers else [],
+                gpu_fan_unfanned=unf_state,
                 last_error=None if temp is not None else state["last_error"],
             )
         time.sleep(s["poll_sec"])
