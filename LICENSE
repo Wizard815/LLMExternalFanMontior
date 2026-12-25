@@ -1,9 +1,9 @@
-Required Notice: Copyright (c) 2026 Zenth (https://github.com/Wizard815/ilofanmonitorgpu)
+Required Notice: Copyright (c) 2026 Wizard815 (https://github.com/Wizard815/LLMExternalFanMontior)
 
 Licensor Line of Business: fan-bridge (ilofanmonitorgpu), software and ESP32
 firmware that drive server and JBOD fans from GPU and drive temperatures,
 offered as software, firmware and devices
-(https://github.com/Wizard815/ilofanmonitorgpu)
+(https://github.com/Wizard815/LLMExternalFanMontior)
 
 fan-bridge is source-available under the PolyForm Shield License 1.0.0 below.
 Third-party packages it uses keep their own licenses. See docs/LICENSING.md
