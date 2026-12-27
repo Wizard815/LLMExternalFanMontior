@@ -2,8 +2,8 @@
 //
 //   fan 1  4-wire PWM fan, the main cooler. PWM through an NPN transistor (inverted).
 //   fan 2  2-wire fan on a relay's NC contact (relay off = fan ON). The backup:
-//          on at 85 C, or at 80 C with fan 1 already flat out, or when fan 1
-//          stalls; off after 2 minutes under 75 C.
+//          on at 82 C, or at 78 C with fan 1 already flat out, or when fan 1
+//          stalls; off after 2 minutes under 72 C.
 //          (fan-bridge's iLO assist is the tier after it, from 90 C.)
 //
 // Speaks the USB half of the jbod_fans protocol (gpufans.py), 115200 baud:
@@ -26,7 +26,7 @@ static const bool PWM_INVERTED = true;
 
 static const int MIN_PCT = 25;
 static const int FAN1_MAXED_PCT = 95;
-static const float FAN2_ON_C = 85, FAN2_MAXED_C = 80, FAN2_OFF_C = 75, HOT_C = 95;
+static const float FAN2_ON_C = 82, FAN2_MAXED_C = 78, FAN2_OFF_C = 72, HOT_C = 95;
 static const uint32_t FAN2_OFF_AFTER_MS = 120000;
 static const int STALL_RPM = 300;
 static const uint32_t STALL_AFTER_MS = 5000;
