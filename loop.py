@@ -703,7 +703,7 @@ def run_forever(ilo) -> None:
         if tiers != was_tiers:
             _log("Fan tiers on: the GPU fans follow the curve, iLO's fans assist." if tiers else
                  ("Fan tiers off: iLO follows the curve again"
-                  + (f" (GPU fans' ESP32 unreachable: {gfans.error}; it fails safe on its own)." if s["assist_enabled"] and gfans.configured(s) else ".")))
+                  + (f" (GPU fans: {gfans.error or 'ESP32 not answering'}; the ESP32 fails safe on its own)." if s["assist_enabled"] and gfans.configured(s) else ".")))
             was_tiers = tiers
         if tiers:
             # The curve drives the GPU fans, which nothing else runs: their own minimum is the baseline.

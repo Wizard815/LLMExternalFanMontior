@@ -182,3 +182,18 @@ def test_card_without_a_fan_makes_ilo_follow_its_curve():
     both = {"0000:88:00.0": 0, "0000:b1:00.0": 1}
     assert pc.unfanned(gpus, both, 60, 38, s) == (None, None)      # every card has a fan
     assert pc.unfanned(gpus, {}, 60, 38, s) == (None, None)        # no map: nothing to tell apart
+
+
+def test_a_stalled_fitted_fan_drops_the_tiers_until_it_turns_again(monkeypatch):
+    stalled = [True, False, False]
+    s = dict(gpufans.DEFAULTS, gpu_fans_host="x", gpu_fans_fitted="1", gpu_fans_ttl_sec=5)
+    monkeypatch.setattr(config, "load", lambda: s)
+    g = gpufans.GpuFans(sender=lambda *a, **k: {"fw": "t", "stalled": list(stalled)})
+    threading.Thread(target=g.run, daemon=True).start()
+    g.request(40)
+    g.results.get(timeout=2)
+    assert not g.link_ok() and g.snapshot()["error"] == "fan 1 stalled"
+    stalled[0] = False
+    g.request(45)
+    g.results.get(timeout=2)
+    assert g.link_ok() and g.snapshot()["error"] is None

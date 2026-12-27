@@ -1,0 +1,141 @@
+"""The mi50-duo sketch, built for the PC against a tiny Arduino stand-in and
+driven with the lines gpufans.py really sends."""
+
+import json
+import pathlib
+import shutil
+import subprocess
+
+import pytest
+
+import config  # noqa: F401  (before gpufans: config imports it)
+import gpufans
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+STUB = r"""
+#pragma once
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#define HIGH 1
+#define LOW 0
+#define OUTPUT 1
+#define INPUT_PULLUP 2
+#define FALLING 2
+#define IRAM_ATTR
+#define constrain(x, a, b) ((x) < (a) ? (a) : (x) > (b) ? (b) : (x))
+static uint32_t fakeMs = 0;
+static int relayLevel = -1, duty = -1;
+static void (*isr)() = nullptr;
+static uint32_t millis() { return fakeMs; }
+static uint32_t micros() { static uint32_t us = 0; us += 5000; return us; }
+static void delay(int) {}
+static void pinMode(int, int) {}
+static void digitalWrite(int, int v) { relayLevel = v; }
+static void ledcAttach(int, int, int) {}
+static void ledcWrite(int, uint32_t v) { duty = v; }
+static int digitalPinToInterrupt(int p) { return p; }
+static void attachInterrupt(int, void (*f)(), int) { isr = f; }
+static void noInterrupts() {}
+static void interrupts() {}
+static void enableLoopWDT() {}
+struct FakeSerial {
+  const char *in = "";
+  void begin(int) {}
+  int available() { return *in != 0; }
+  int read() { return *in++; }
+  void print(const char *s) { fputs(s, stdout); }
+  void println(const char *s) { puts(s); }
+  template <class... A> void printf(const char *f, A... a) { ::printf(f, a...); }
+} Serial;
+"""
+
+# stdin: "run <seconds> <rpm>" advances time, "pins" prints the outputs, anything else is serial.
+MAIN = r"""
+#include "sketch.cpp"
+int main() {
+  setup();
+  char buf[256];
+  while (fgets(buf, sizeof buf, stdin)) {
+    int sec, fan;
+    if (sscanf(buf, "run %d %d", &sec, &fan) == 2) {
+      for (int s = 0; s < sec; s++) {
+        for (int i = 0; i < fan / 30; i++) isr();
+        fakeMs += 1000;
+        loop();
+      }
+    } else if (!strncmp(buf, "pins", 4)) {
+      printf("{\"relay\":%d,\"duty\":%d}\n", relayLevel, duty);
+    } else {
+      Serial.in = buf;
+      loop();
+      Serial.in = "";      // buf is reused for the next line
+    }
+    fflush(stdout);
+  }
+}
+"""
+
+
+@pytest.fixture(scope="module")
+def board(tmp_path_factory):
+    cxx = shutil.which("g++") or shutil.which("clang++")
+    if not cxx:
+        pytest.skip("no C++ compiler")
+    d = tmp_path_factory.mktemp("duo")
+    (d / "Arduino.h").write_text(STUB)
+    (d / "sketch.cpp").write_text((ROOT / "esp32/mi50_duo/mi50_duo.ino").read_text())
+    (d / "main.cpp").write_text(MAIN)
+    subprocess.run([cxx, "-std=c++17", "-I", str(d), str(d / "main.cpp"), "-o", str(d / "duo")], check=True)
+
+    def run(*lines):
+        out = subprocess.run([str(d / "duo")], input="".join(x + "\n" for x in lines),
+                             capture_output=True, text=True, check=True).stdout
+        return [json.loads(x) for x in out.splitlines()]
+
+    return run
+
+
+def send(pct, temp, ttl=600):
+    return gpufans.serial_line([pct, 0, 0], ttl, 100, temp, fans="1")
+
+
+def test_boot_is_full_with_both_fans(board):
+    st, pins = board("STATUS", "pins")
+    assert st["mode"] == "failsafe" and st["pct"] == 100 and st["fan2"]
+    assert pins == {"relay": 0, "duty": 0}          # relay off, transistor off = full
+
+
+def test_cool_card_slows_fan1_then_drops_fan2_after_two_minutes(board):
+    out = board(send(30, 45), "run 60 2000", "STATUS", "run 61 2000", "STATUS", "pins")
+    assert out[0]["pct"] == 30 and out[1]["fan2"] and not out[2]["fan2"]
+    assert out[2]["rpm"][0] == pytest.approx(2000, abs=60)
+    assert out[3] == {"relay": 1, "duty": 716}      # 70 % of 1023, inverted
+
+
+@pytest.mark.parametrize("pct,temp", [(100, 80), (40, 85), (30, 96)])
+def test_load_or_heat_brings_fan2_back(board, pct, temp):
+    out = board(send(30, 45), "run 130 2000", send(pct, temp))
+    assert out[1]["fan2"]
+    if temp >= 95:
+        assert out[1]["pct"] == 100 and out[1]["mode"] == "hot: full"
+
+
+@pytest.mark.parametrize("pct,temp", [(90, 82), (100, 70), (50, 84)])
+def test_fan2_stays_off_while_fan1_copes(board, pct, temp):
+    out = board(send(30, 45), "run 130 2000", send(pct, temp))
+    assert not out[1]["fan2"] and out[1]["pct"] == pct
+
+
+def test_silence_and_stall_fail_full(board):
+    quiet = board(send(30, 45, ttl=15), "run 16 2000", "STATUS")
+    assert quiet[1]["mode"] == "failsafe" and quiet[1]["pct"] == 100 and quiet[1]["fan2"]
+    stall = board(send(30, 45), "run 130 2000", "run 8 0", "STATUS")
+    assert stall[1]["stalled"][0] and stall[1]["pct"] == 100 and stall[1]["fan2"]
+
+
+def test_bad_lines_are_errors(board):
+    for line in ("HELLO", "SET ttl=5", "SET pct=x"):
+        assert "error" in board(line)[0]

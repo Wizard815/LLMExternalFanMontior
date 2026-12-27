@@ -476,7 +476,7 @@ function renderStatus() {
     ? (st.tiers ? ((st.gpu_fan_cards || []).length
         ? 'GPU fans: ' + st.gpu_fan_cards.map(c => `fan ${c.ch} ${c.card || c.pci} ${c.pct}%${c.temp != null ? ' at ' + tf(c.temp) + U() : ''}`).join(', ') + (st.gpu_fan_unfanned ? `, ${st.gpu_fan_unfanned.card || 'a card'} has no fan (iLO cools it)` : '')
         : `GPU fans ${fmt(st.gpu_fan_pct)}%`) + ` · iLO assist: ${st.assist_pct ? st.assist_pct + '% (' + st.assist_phase + ')' : 'off'}${st.assist_why ? ', ' + cText(st.assist_why) : ''}`
-       : `Fan tiers waiting: ${(st.gpu_fans || {}).error ? 'GPU fans ESP32 unreachable (' + (st.gpu_fans || {}).error + ')' : 'set the GPU fans ESP32'}; iLO follows the curve`) : '';
+       : `Fan tiers waiting: ${(st.gpu_fans || {}).error ? 'GPU fans: ' + (st.gpu_fans || {}).error : 'set the GPU fans ESP32'}; iLO follows the curve`) : '';
   const heatTxt = Object.entries(st.heat || {}).filter(([, h]) => h.level).map(([p, h]) => `${p} ${h.name}`).join(', ');
   $('mclk').textContent = [asst, heatTxt ? 'Heat ease: ' + heatTxt : '', perf, `MCLK step: ${m.target ? m.target + ' MHz, ' : 'off, '}${m.status || ''}`].filter(Boolean).join(' · ');
 }

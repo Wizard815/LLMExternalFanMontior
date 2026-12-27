@@ -217,6 +217,7 @@ class GpuFans:
         self._want = None          # (pct, pcts, detect_ts, temp)
         self._cv = threading.Condition()
         self.fails = 0
+        self.stalled = []          # fitted channels (1-based) the ESP32 calls stalled
         self.esp = None
         self.error = None
         self.ts = None
@@ -226,7 +227,9 @@ class GpuFans:
         return bool((s.get("gpu_fans_host") or "").strip())
 
     def link_ok(self) -> bool:
-        return self.fails < FAILS_TO_DROP
+        """False drops the fan tiers (iLO follows the curve): the ESP32 is not
+        answering, or a fitted fan reads as stalled."""
+        return self.fails < FAILS_TO_DROP and not self.stalled
 
     def request(self, pct: int, detect_ts=None, temp=None, pcts=None) -> None:
         """pct: the hottest card's floor; pcts: one per fan channel (None = pct on all)."""
@@ -249,7 +252,7 @@ class GpuFans:
                     self._cv.wait(timeout=max(1.0, s["gpu_fans_ttl_sec"] / 3))
                 want, self._want = self._want, None
             if not self.configured(s):
-                self.fails, self.error = 0, None
+                self.fails, self.error, self.stalled = 0, None, []
                 continue
             if want is not None:
                 last = want
@@ -261,7 +264,10 @@ class GpuFans:
                 self.esp = self.sender(s["gpu_fans_host"].strip(), wire_pcts(pcts, s),
                                        int(s["gpu_fans_ttl_sec"]), s["gpu_fans_failsafe_pct"], temp,
                                        fans=fans_arg(s))
-                ok, self.fails, self.error = True, 0, None
+                ok, self.fails = True, 0
+                flags = self.esp.get("stalled") or []
+                self.stalled = [i + 1 for i in sorted(fitted(s)) if i < len(flags) and flags[i]]
+                self.error = f"fan {', '.join(map(str, self.stalled))} stalled" if self.stalled else None
             except (OSError, urllib.error.URLError, ValueError) as e:
                 ok, self.error = False, str(getattr(e, "reason", e))[:200]
                 self.fails += 1

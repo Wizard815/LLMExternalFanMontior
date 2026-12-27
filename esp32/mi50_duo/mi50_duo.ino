@@ -1,0 +1,159 @@
+// mi50-duo: ESP32 driver for two MI50 fans in one duct, run by fan-bridge.
+//
+//   fan 1  4-wire PWM fan, the main cooler. PWM through an NPN transistor (inverted).
+//   fan 2  2-wire fan on a relay's NC contact (relay off = fan ON). The backup:
+//          on at 85 C, or at 80 C with fan 1 already flat out, or when fan 1
+//          stalls; off after 2 minutes under 75 C.
+//          (fan-bridge's iLO assist is the tier after it, from 90 C.)
+//
+// Speaks the USB half of the jbod_fans protocol (gpufans.py), 115200 baud:
+//   SET pct=45 pcts=45,0,0 ttl=15 fs=100 t=81.2 fans=1
+//   STATUS
+// Every reply is one line of JSON.
+//
+// Everything fails loud: after boot, after `ttl` seconds without a SET, on a
+// stalled fan 1 or at 95 C, fan 1 runs full (or `fs`) and fan 2 is on.
+
+#include <Arduino.h>
+
+#define FW_VERSION "mi50-duo-1.0"
+
+static const int PWM_PIN = 18;     // to the transistor base through 1k
+static const int TACH_PIN = 19;    // fan 1 tach, pull-up to 3.3 V
+static const int RELAY_PIN = 32;   // relay S
+static const uint8_t RELAY_ON = HIGH;    // energized = fan 2 OFF
+static const bool PWM_INVERTED = true;
+
+static const int MIN_PCT = 25;
+static const int FAN1_MAXED_PCT = 95;
+static const float FAN2_ON_C = 85, FAN2_MAXED_C = 80, FAN2_OFF_C = 75, HOT_C = 95;
+static const uint32_t FAN2_OFF_AFTER_MS = 120000;
+static const int STALL_RPM = 300;
+static const uint32_t STALL_AFTER_MS = 5000;
+
+static volatile uint32_t pulses = 0, lastPulseUs = 0;
+static int cmdPct = -1, failsafePct = 100, pct = 100, rpm = 0;
+static uint32_t cmdAtMs = 0, ttlMs = 15000, rpmAtMs = 0, lowSinceMs = 0, coolSinceMs = 0;
+static float tempC = -1;
+static bool fan2 = true, stalled = false, cooling = false, low = false;
+static const char *mode = "failsafe";
+
+static void IRAM_ATTR onTach() {
+  uint32_t now = micros();
+  if (now - lastPulseUs > 2000) { pulses++; lastPulseUs = now; }   // drops PWM noise
+}
+
+static void apply() {
+  uint32_t duty = (uint32_t)(PWM_INVERTED ? 100 - pct : pct) * 1023 / 100;
+  ledcWrite(PWM_PIN, duty);
+  digitalWrite(RELAY_PIN, fan2 ? !RELAY_ON : RELAY_ON);
+}
+
+static void control() {
+  uint32_t now = millis();
+  bool fresh = cmdPct >= 0 && now - cmdAtMs < ttlMs;
+  bool hot = fresh && tempC >= HOT_C;
+  int want = fresh ? constrain(cmdPct, MIN_PCT, 100) : failsafePct;
+  if (stalled || hot) want = 100;
+  pct = want;
+  mode = stalled ? "stall: full" : hot ? "hot: full" : fresh ? "server" : "failsafe";
+
+  // No temperature in a SET (tempC < 0): fan 1's speed is all there is to judge by.
+  bool maxed = pct >= FAN1_MAXED_PCT && (tempC < 0 || tempC >= FAN2_MAXED_C);
+  if (!fresh || stalled || hot || maxed || tempC >= FAN2_ON_C) {
+    fan2 = true;
+    cooling = false;
+  } else if (tempC < FAN2_OFF_C) {
+    if (!cooling) { cooling = true; coolSinceMs = now; }
+    if (now - coolSinceMs >= FAN2_OFF_AFTER_MS) fan2 = false;
+  } else {
+    cooling = false;               // in between: leave fan 2 as it is
+  }
+  apply();
+}
+
+static void measure() {
+  uint32_t now = millis();
+  if (now - rpmAtMs < 1000) return;
+  noInterrupts();
+  uint32_t n = pulses;
+  pulses = 0;
+  interrupts();
+  rpm = (int)((uint64_t)n * 30000 / (now - rpmAtMs));   // 2 pulses per turn
+  rpmAtMs = now;
+  if (rpm < STALL_RPM) {
+    if (!low) { low = true; lowSinceMs = now; }
+    stalled = now - lowSinceMs >= STALL_AFTER_MS;
+  } else {
+    low = false;
+    stalled = false;
+  }
+}
+
+static void status() {
+  Serial.printf("{\"fw\":\"" FW_VERSION "\",\"mode\":\"%s\",\"pct\":%d,\"pcts\":[%d,0,0],"
+                "\"rpm\":[%d,0,0],\"stalled\":[%s,false,false],\"wired\":[true,false,false],"
+                "\"fan2\":%s,\"server_temp_c\":",
+                mode, pct, pct, rpm, stalled ? "true" : "false", fan2 ? "true" : "false");
+  if (tempC < 0) Serial.print("null");
+  else Serial.printf("%.1f", tempC);
+  Serial.println(",\"link\":\"usb\"}");
+}
+
+// The value of " key=" in the line, or NULL.
+static const char *value(const char *line, const char *key) {
+  size_t n = strlen(key);
+  for (const char *p = strchr(line, ' '); p; p = strchr(p + 1, ' '))
+    if (!strncmp(p + 1, key, n) && p[1 + n] == '=') return p + 2 + n;
+  return NULL;
+}
+
+static void serialLine(const char *line) {
+  if (!strcmp(line, "STATUS")) { status(); return; }
+  if (strncmp(line, "SET ", 4)) { Serial.println("{\"error\":\"unknown command\"}"); return; }
+  const char *p = value(line, "pcts");                 // fan 1's own speed wins
+  if (!p || *p == '-') p = value(line, "pct");
+  if (!p || *p < '0' || *p > '9') { Serial.println("{\"error\":\"no pct\"}"); return; }
+  cmdPct = constrain(atoi(p), 0, 100);
+  cmdAtMs = millis();
+  const char *v;
+  if ((v = value(line, "ttl"))) ttlMs = (uint32_t)constrain(atoi(v), 5, 600) * 1000;
+  if ((v = value(line, "fs"))) failsafePct = constrain(atoi(v), 30, 100);
+  tempC = (v = value(line, "t")) ? atof(v) : -1;
+  control();
+  status();
+}
+
+static void readSerial() {
+  static char line[200];
+  static size_t len = 0;
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r') {
+      line[len] = 0;
+      if (len) serialLine(line);
+      len = 0;
+    } else if (len < sizeof(line) - 1) {
+      line[len++] = c;
+    }
+  }
+}
+
+void setup() {
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, !RELAY_ON);          // fan 2 on before anything else
+  ledcAttach(PWM_PIN, 25000, 10);
+  apply();
+  pinMode(TACH_PIN, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(TACH_PIN), onTach, FALLING);
+  Serial.begin(115200);
+  rpmAtMs = millis();
+  enableLoopWDT();                              // a hung loop reboots into full speed
+}
+
+void loop() {
+  readSerial();
+  measure();
+  control();
+  delay(10);
+}
