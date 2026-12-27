@@ -49,6 +49,18 @@ Bench check at 115200 baud: `SET pct=30 t=40 ttl=60` should slow fan 1. Fan 2
 stops after 2 minutes of cool `SET` lines. With nothing sent for `ttl` seconds
 both fans run full.
 
+Hand test, for checking the parts (stop fan-bridge first, or its `SET` lines
+keep coming):
+
+| Line | What happens for 20 s (`sec=`, at most 60) |
+|---|---|
+| `TEST fan2=0` | Relay clicks, fan 2 stops |
+| `TEST fan2=1` | Fan 2 runs |
+| `TEST pct=30` | Fan 1 slows |
+| `TEST off` | Back to normal at once |
+
+A stalled fan 1, or a card at 82 °C or more, ignores the test.
+
 ## Install on Unraid
 
 1. Plug the ESP32 into the server. Find it: `ls /dev/serial/by-id/`

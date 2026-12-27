@@ -9,14 +9,17 @@
 // Speaks the USB half of the jbod_fans protocol (gpufans.py), 115200 baud:
 //   SET pct=45 pcts=45,0,0 ttl=15 fs=100 t=81.2 fans=1
 //   STATUS
+//   TEST fan2=0 pct=40 sec=20      hand test: either key may be left out; TEST off ends it
 // Every reply is one line of JSON.
 //
 // Everything fails loud: after boot, after `ttl` seconds without a SET, on a
 // stalled fan 1 or at 95 C, fan 1 runs full (or `fs`) and fan 2 is on.
+// TEST overrides run at most 60 s. A stall ignores them, and so does a card at
+// 82 C or more.
 
 #include <Arduino.h>
 
-#define FW_VERSION "mi50-duo-1.0"
+#define FW_VERSION "mi50-duo-1.1"
 
 static const int PWM_PIN = 18;     // to fan 1's PWM wire through 1k
 static const int TACH_PIN = 19;    // fan 1 tach, pull-up to 3.3 V
@@ -37,6 +40,9 @@ static uint32_t cmdAtMs = 0, ttlMs = 15000, rpmAtMs = 0, lowSinceMs = 0, coolSin
 static float tempC = -1;
 static bool fan2 = true, stalled = false, cooling = false, low = false;
 static const char *mode = "failsafe";
+static bool auto2 = true;                 // fan 2 as the temperatures ask
+static int testPct = -1, testFan2 = -1;   // -1: not overridden
+static uint32_t testAtMs = 0, testMs = 0;
 
 static void IRAM_ATTR onTach() {
   uint32_t now = micros();
@@ -61,13 +67,20 @@ static void control() {
   // No temperature in a SET (tempC < 0): the server cannot see the cards, so both run.
   bool maxed = pct >= FAN1_MAXED_PCT && tempC >= FAN2_MAXED_C;
   if (!fresh || stalled || hot || tempC < 0 || maxed || tempC >= FAN2_ON_C) {
-    fan2 = true;
+    auto2 = true;
     cooling = false;
   } else if (tempC < FAN2_OFF_C) {
     if (!cooling) { cooling = true; coolSinceMs = now; }
-    if (now - coolSinceMs >= FAN2_OFF_AFTER_MS) fan2 = false;
+    if (now - coolSinceMs >= FAN2_OFF_AFTER_MS) auto2 = false;
   } else {
     cooling = false;               // in between: leave fan 2 as it is
+  }
+  fan2 = auto2;
+  if (testMs && now - testAtMs >= testMs) testMs = 0;
+  if (testMs && !stalled && !(fresh && tempC >= FAN2_ON_C)) {
+    if (testPct >= 0) pct = testPct;
+    if (testFan2 >= 0) fan2 = testFan2;
+    mode = "test";
   }
   apply();
 }
@@ -108,8 +121,19 @@ static const char *value(const char *line, const char *key) {
   return NULL;
 }
 
+static void testLine(const char *line) {
+  const char *v;
+  testPct = (v = value(line, "pct")) ? constrain(atoi(v), MIN_PCT, 100) : -1;
+  testFan2 = (v = value(line, "fan2")) ? atoi(v) != 0 : -1;
+  testAtMs = millis();
+  testMs = strcmp(line, "TEST off") ? (uint32_t)constrain((v = value(line, "sec")) ? atoi(v) : 20, 1, 60) * 1000 : 0;
+  control();
+  status();
+}
+
 static void serialLine(const char *line) {
   if (!strcmp(line, "STATUS")) { status(); return; }
+  if (!strncmp(line, "TEST ", 5)) { testLine(line); return; }
   if (strncmp(line, "SET ", 4)) { Serial.println("{\"error\":\"unknown command\"}"); return; }
   const char *p = value(line, "pcts");                 // fan 1's own speed wins
   if (!p || *p == '-') p = value(line, "pct");
