@@ -1,6 +1,6 @@
 // mi50-duo: ESP32 driver for two MI50 fans in one duct, run by fan-bridge.
 //
-//   fan 1  4-wire PWM fan, the main cooler. PWM through an NPN transistor (inverted).
+//   fan 1  4-wire PWM fan, the main cooler. PWM straight from D18 through 1k.
 //   fan 2  2-wire fan on a relay's NC contact (relay off = fan ON). The backup:
 //          on at 82 C, or at 78 C with fan 1 already flat out, or when fan 1
 //          stalls; off after 2 minutes under 72 C.
@@ -18,11 +18,11 @@
 
 #define FW_VERSION "mi50-duo-1.0"
 
-static const int PWM_PIN = 18;     // to the transistor base through 1k
+static const int PWM_PIN = 18;     // to fan 1's PWM wire through 1k
 static const int TACH_PIN = 19;    // fan 1 tach, pull-up to 3.3 V
 static const int RELAY_PIN = 32;   // relay S
 static const uint8_t RELAY_ON = HIGH;    // energized = fan 2 OFF
-static const bool PWM_INVERTED = true;
+static const bool PWM_INVERTED = false;   // true with an NPN transistor between D18 and the wire
 
 static const int MIN_PCT = 25;
 static const int FAN1_MAXED_PCT = 95;

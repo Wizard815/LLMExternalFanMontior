@@ -105,14 +105,14 @@ def send(pct, temp, ttl=600):
 def test_boot_is_full_with_both_fans(board):
     st, pins = board("STATUS", "pins")
     assert st["mode"] == "failsafe" and st["pct"] == 100 and st["fan2"]
-    assert pins == {"relay": 0, "duty": 0}          # relay off, transistor off = full
+    assert pins == {"relay": 0, "duty": 1023}       # relay off, PWM high = full
 
 
 def test_cool_card_slows_fan1_then_drops_fan2_after_two_minutes(board):
     out = board(send(30, 45), "run 60 2000", "STATUS", "run 61 2000", "STATUS", "pins")
     assert out[0]["pct"] == 30 and out[1]["fan2"] and not out[2]["fan2"]
     assert out[2]["rpm"][0] == pytest.approx(2000, abs=60)
-    assert out[3] == {"relay": 1, "duty": 716}      # 70 % of 1023, inverted
+    assert out[3] == {"relay": 1, "duty": 306}      # 30 % of 1023
 
 
 @pytest.mark.parametrize("pct,temp", [(100, 80), (40, 85), (30, 96)])

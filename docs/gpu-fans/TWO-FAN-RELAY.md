@@ -16,15 +16,19 @@ and HBM + 11 °C.
 
 | From | To |
 |---|---|
-| ESP32 D18 | 1k resistor, then the NPN transistor's base |
-| Transistor collector / emitter | Fan 1 PWM wire / ground |
+| ESP32 D18 | 1k resistor, then fan 1 PWM wire |
 | ESP32 D19 | Fan 1 tach wire, with 10k from D19 to 3V3 |
 | ESP32 D32 | Relay S |
 | ESP32 VIN, GND | Relay +, - |
 | 12 V + (fused) | Fan 1 +12 V, relay COM |
 | Relay NC | Fan 2 red |
 | 12 V - | Both fan grounds **and** ESP32 GND |
-| 1N4007 diode | Across fan 2, stripe to the red side |
+| 1N4007 diode (optional) | Across fan 2, stripe to the red side |
+
+Before connecting the PWM wire, power the fan with it loose and measure it to
+ground: it must read 5.5 V or less. If it reads higher, put an NPN transistor
+between (D18 - 1k - base, emitter to ground, collector to the wire) and set
+`PWM_INVERTED = true` in the sketch.
 
 Never put 12 V on VIN, 3V3 or a D pin. A diode fitted backwards shorts the
 12 V supply. For the permanent build, solder or use screw terminals and locking
