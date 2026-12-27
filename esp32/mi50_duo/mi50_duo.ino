@@ -4,7 +4,7 @@
 //   fan 2  2-wire fan on a relay's NC contact (relay off = fan ON). The backup:
 //          on at 82 C, or at 78 C with fan 1 already flat out, or when fan 1
 //          stalls; off after 2 minutes under 72 C.
-//          (fan-bridge's iLO assist is the tier after it, from 90 C.)
+//          (fan-bridge's iLO assist is the tier after it, from 84 C.)
 //
 // Speaks the USB half of the jbod_fans protocol (gpufans.py), 115200 baud:
 //   SET pct=45 pcts=45,0,0 ttl=15 fs=100 t=81.2 fans=1

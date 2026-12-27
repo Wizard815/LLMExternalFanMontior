@@ -6,8 +6,8 @@ fan-bridge tells it how fast to go.
 | Tier | What | When |
 |---|---|---|
 | 1 | Fan 1, 4-wire PWM | Always. Follows the fan curve on the hottest card |
-| 2 | Fan 2, 2-wire on a relay | 85 °C, or 80 °C with fan 1 at 95 %+, or fan 1 stalled. Off after 2 min under 75 °C |
-| 3 | iLO chassis fan minimum | From 90 °C with fan 1 flat out; any card at 95 °C |
+| 2 | Fan 2, 2-wire on a relay | 82 °C, or 78 °C with fan 1 at 95 %+, or fan 1 stalled. Off after 2 min under 72 °C |
+| 3 | iLO chassis fan minimum | From 84 °C with fan 1 flat out; any card at 90 °C |
 
 The temperatures are fan-bridge's control temperature: the hotter of junction
 and HBM + 11 °C.
@@ -62,18 +62,31 @@ both fans run full.
 | Fans wired | `1` |
 | Enabled (tiers) | on |
 | Mode | assist |
-| Assist start / full / GPU fan % | 90 / 95 / 95 (the defaults) |
+| Assist start / full / release | 84 / 90 / 78 |
+| Assist GPU fan % | 95 |
+| Minimum while busy | 80 |
+| Argos URL, Argos cards | keep what you have (gives a head start on queued work) |
 
 5. Set the curve. The default curve is meant for big chassis fans and is too
-   gentle for one small fan. A starting point, not yet tested in the server:
+   gentle for one small fan:
 
-| °C | 50 | 60 | 68 | 75 | 80 | 95 |
+| °C | 50 | 60 | 68 | 74 | 80 | 95 |
 |---|---|---|---|---|---|---|
-| Fan % | 30 | 45 | 65 | 85 | 100 | 100 |
+| Fan % | 30 | 45 | 70 | 85 | 100 | 100 |
+
+### Why these numbers
+
+The MI50s heat fast. In readings from 2026-12-25 (chassis fans only, no duct)
+both reached 80 °C in 26 to 38 seconds at 178 W, one peaked at 87 °C, and a
+curve that only follows temperature was late. "Minimum while busy" starts the
+fan when the work starts (a card over 100 W, or Argos has work queued), not when
+the card is already hot. At a 130 W power cap the same cards held 74 to 76 °C,
+which is the other lever if this is not enough. None of this is measured with
+the duct fans yet.
 
 ## Check it before you trust it
 
-- Load one card, then both. Fan 1 rises; fan 2 joins near 85 °C; junction stays
+- Load one card, then both. Fan 1 rises; fan 2 joins around 78 to 82 °C; junction stays
   under about 95 °C.
 - Pull the USB lead under light load: both fans go full within 15 s, and iLO
   takes the curve.

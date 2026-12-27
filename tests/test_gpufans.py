@@ -114,7 +114,9 @@ def _fake_esp(master, replies):
 
 def test_usb_serial_link_writes_set_lines_and_skips_debug_text():
     import pty
+    import tty
     master, slave = pty.openpty()
+    tty.setraw(slave)      # no echo back to the fake ESP32, as the real port is set up
     seen = []
     threading.Thread(target=_fake_esp, args=(master, seen), daemon=True).start()
     link = gpufans.SerialLink("serial:/dev/fake", opener=lambda path: os.dup(slave))

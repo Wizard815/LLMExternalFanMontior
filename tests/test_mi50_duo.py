@@ -123,7 +123,7 @@ def test_load_or_heat_brings_fan2_back(board, pct, temp):
         assert out[1]["pct"] == 100 and out[1]["mode"] == "hot: full"
 
 
-@pytest.mark.parametrize("pct,temp", [(90, 82), (100, 70), (50, 84)])
+@pytest.mark.parametrize("pct,temp", [(90, 80), (100, 70), (50, 81)])
 def test_fan2_stays_off_while_fan1_copes(board, pct, temp):
     out = board(send(30, 45), "run 130 2000", send(pct, temp))
     assert not out[1]["fan2"] and out[1]["pct"] == pct
