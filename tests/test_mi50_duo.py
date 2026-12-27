@@ -139,3 +139,8 @@ def test_silence_and_stall_fail_full(board):
 def test_bad_lines_are_errors(board):
     for line in ("HELLO", "SET ttl=5", "SET pct=x"):
         assert "error" in board(line)[0]
+
+
+def test_no_temperature_keeps_fan2_on(board):
+    out = board(send(30, 45), "run 130 2000", send(30, 45), "SET pct=60 ttl=15 fs=100")
+    assert not out[1]["fan2"] and out[2]["fan2"]

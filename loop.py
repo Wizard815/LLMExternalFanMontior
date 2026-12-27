@@ -783,6 +783,7 @@ def run_forever(ilo) -> None:
             reason = f"{reason}; capped at {capped}%"
         detect = ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None
         unf_pct, unf_state = None, None
+        gfans.heat(temp)
         if tiers:
             cmap = gpufans.fitted_map(s)
             if cmap:

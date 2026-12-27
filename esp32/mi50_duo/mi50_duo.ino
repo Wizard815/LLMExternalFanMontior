@@ -58,9 +58,9 @@ static void control() {
   pct = want;
   mode = stalled ? "stall: full" : hot ? "hot: full" : fresh ? "server" : "failsafe";
 
-  // No temperature in a SET (tempC < 0): fan 1's speed is all there is to judge by.
-  bool maxed = pct >= FAN1_MAXED_PCT && (tempC < 0 || tempC >= FAN2_MAXED_C);
-  if (!fresh || stalled || hot || maxed || tempC >= FAN2_ON_C) {
+  // No temperature in a SET (tempC < 0): the server cannot see the cards, so both run.
+  bool maxed = pct >= FAN1_MAXED_PCT && tempC >= FAN2_MAXED_C;
+  if (!fresh || stalled || hot || tempC < 0 || maxed || tempC >= FAN2_ON_C) {
     fan2 = true;
     cooling = false;
   } else if (tempC < FAN2_OFF_C) {

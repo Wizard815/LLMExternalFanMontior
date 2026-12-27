@@ -215,6 +215,8 @@ class GpuFans:
         self.sender = sender
         self.results = queue.Queue()
         self._want = None          # (pct, pcts, detect_ts, temp)
+        self._temp = None          # newest card temperature
+        self._sent_temp = None     # the one in the last SET
         self._cv = threading.Condition()
         self.fails = 0
         self.stalled = []          # fitted channels (1-based) the ESP32 calls stalled
@@ -236,7 +238,16 @@ class GpuFans:
         pcts = [int(p) for p in pcts] if pcts else [int(pct)] * FAN_COUNT
         with self._cv:
             self._want = (int(pct), pcts, detect_ts, temp)
+            self._temp = temp
             self._cv.notify()
+
+    def heat(self, temp) -> None:
+        """The card temperature now (None = unknown). The speed can sit still while
+        the card heats, and the ESP32 may switch a fan on temperature alone."""
+        with self._cv:
+            self._temp = temp
+            if temp is not None and self._sent_temp is not None and abs(temp - self._sent_temp) >= 2:
+                self._cv.notify()
 
     def snapshot(self) -> dict:
         return {"esp": self.esp, "ok": self.link_ok() and self.error is None, "error": self.error,
@@ -258,7 +269,8 @@ class GpuFans:
                 last = want
             if last is None:
                 continue
-            pct, pcts, detect_ts, temp = last
+            pct, pcts, detect_ts, _ = last
+            temp = self._sent_temp = self._temp
             t0 = time.time()
             try:
                 self.esp = self.sender(s["gpu_fans_host"].strip(), wire_pcts(pcts, s),

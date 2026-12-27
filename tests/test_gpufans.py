@@ -199,3 +199,19 @@ def test_a_stalled_fitted_fan_drops_the_tiers_until_it_turns_again(monkeypatch):
     g.request(45)
     g.results.get(timeout=2)
     assert g.link_ok() and g.snapshot()["error"] is None
+
+
+def test_a_rising_temperature_is_resent_while_the_speed_stays(monkeypatch):
+    temps = []
+    s = dict(gpufans.DEFAULTS, gpu_fans_host="x", gpu_fans_fitted="1", gpu_fans_ttl_sec=60)
+    monkeypatch.setattr(config, "load", lambda: s)
+    g = gpufans.GpuFans(sender=lambda host, pcts, ttl, fs, temp=None, **k: temps.append(temp) or {"fw": "t"})
+    threading.Thread(target=g.run, daemon=True).start()
+    g.request(100, temp=70.0)
+    g.results.get(timeout=2)
+    g.heat(83.0)
+    for _ in range(100):
+        if temps[-1] == 83.0:
+            break
+        time.sleep(0.02)
+    assert temps == [70.0, 83.0]
