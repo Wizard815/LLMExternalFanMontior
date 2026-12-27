@@ -655,7 +655,7 @@ def run_forever(ilo) -> None:
             cmap = gpufans.fitted_map(s)
             if cmap and r["pcts"] != gpu_pcts:
                 per_card.commit(cmap, r["pcts"])
-                _log("GPU fans: " + ", ".join(f"fan {ch + 1} ({pci}) {max(r['pcts'][ch], s['gpu_fans_min_pct'])}%"
+                _log("GPU fans: " + ", ".join(f"fan {ch + 1} ({pci}) {max(r['pcts'][ch], gpufans.floor_pct(s))}%"
                                               for pci, ch in sorted(cmap.items(), key=lambda kv: kv[1])) + ".")
             gpu_pcts = r["pcts"]
             old = ctl.floor
@@ -667,9 +667,9 @@ def run_forever(ilo) -> None:
                 lat = {"pct": r["pct"], "patch_ms": round((r["t1"] - r["t0"]) * 1000), "ts": r["t1"],
                        "detect_to_applied_ms": round((r["t1"] - r["detect_ts"]) * 1000) if r["detect_ts"] else None}
                 _set(latency=lat)
-                _log(f"GPU fans \u2191 {max(r['pct'], s['gpu_fans_min_pct'])}% ({state['reason']}).")
+                _log(f"GPU fans \u2191 {max(r['pct'], gpufans.floor_pct(s))}% ({state['reason']}).")
             else:
-                _log(f"GPU fans \u2193 {max(r['pct'], s['gpu_fans_min_pct'])}%.")
+                _log(f"GPU fans \u2193 {max(r['pct'], gpufans.floor_pct(s))}%.")
 
         if s["paused"]:
             if last_phase != "paused":
@@ -795,6 +795,9 @@ def run_forever(ilo) -> None:
             else:
                 pcts, per_card_state = [desired] * gpufans.FAN_COUNT, []
                 gpu_fan = max(desired, s["gpu_fans_min_pct"])
+            manual = gpufans.manual_pct(s, temp, gpu_fan)
+            if manual is not None:
+                pcts, gpu_fan = [manual] * gpufans.FAN_COUNT, manual
             want_g = (desired, pcts)
             if want_g != (ctl.floor, gpu_pcts) and want_g != gpu_pending:
                 gpu_pending = want_g
@@ -814,6 +817,7 @@ def run_forever(ilo) -> None:
             asst.decide(None, None, now, {**s, "assist_enabled": False})
             a_pct, a_phase, a_why = None, ("off" if not s["assist_enabled"] else "no GPU fans"), ""
             ilo_want, ilo_main = desired, True
+        ilo_want = max(ilo_want, s["assist_floor_pct"])
         if ilo_want != ilo_applied and ilo_want != pending:
             pending = ilo_want
             writer.request(ilo_want, detect if ilo_main else None, ilo_main)

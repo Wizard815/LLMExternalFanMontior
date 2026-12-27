@@ -6,7 +6,7 @@ fan-bridge tells it how fast to go.
 | Tier | What | When |
 |---|---|---|
 | 1 | Fan 1, 4-wire PWM | Always. Follows the fan curve on the hottest card |
-| 2 | Fan 2, 2-wire on a relay | 82 °C, or 78 °C with fan 1 at 95 %+, or fan 1 stalled. Off after 2 min under 72 °C |
+| 2 | Fan 2, 2-wire on a relay | 82 °C, or 78 °C with fan 1 at 95 %+, or fan 1 stalled. Off after 2 min under 72 °C (all changeable) |
 | 3 | iLO chassis fan minimum | From 84 °C with fan 1 flat out; any card at 90 °C |
 
 The temperatures are fan-bridge's control temperature: the hotter of junction
@@ -35,22 +35,80 @@ Never put 12 V on VIN, 3V3 or a D pin. A diode fitted backwards shorts the
 plugs: a loose jumper reads as a stall, and a loose 12 V pin can short on the
 case.
 
-## Flash the ESP32
+## Install on the server
 
-Firmware: `esp32/mi50_duo/mi50_duo.ino` (board "ESP32 Dev Module", esp32 core
-3.0 or newer).
+Do it with the GPUs idle. The ESP32 is plugged into the server's USB; no other
+computer is needed.
+
+1. In the fan-bridge folder, move to the branch with this file and keep your own
+   local changes:
+
+   ```bash
+   git fetch origin claude/project-thread-o3c63e
+   git checkout claude/project-thread-o3c63e
+   ```
+
+   Git keeps your uncommitted edits. If it refuses the checkout because of one,
+   stop there and save that file first. Then check that `ILO_HOST`, your
+   `/gpu/cardN` mounts and `.env` are still yours.
+
+2. Run the installer:
+
+   ```bash
+   sh tools/install_duo.sh
+   ```
+
+   It keeps the old image and `data/settings.json`, builds, flashes the ESP32,
+   starts fan-bridge and writes the settings below. With more than one USB
+   serial port, give the ESP32's: `sh tools/install_duo.sh /dev/serial/by-id/usb-...`.
+   With the firmware already flashed: `FLASH=0 sh tools/install_duo.sh`.
+
+While fan-bridge is stopped for the flash, iLO keeps the last fan minimum it was
+given. If the flash fails, the installer starts fan-bridge again and says so.
+
+To go back: check out your old branch, then
+`docker tag fan-bridge:before-duo-<date> fan-bridge:latest`, copy the saved
+`settings.json` back and `docker compose up -d`.
+
+## Change it later, on the dashboard
+
+No reflash needed. Port 5000, **Behaviour**. Speeds take 0 to 100 %. The dashboard
+shows °F unless you switch it to °C.
+
+| Setting | Installer sets | What it does |
+|---|---|---|
+| GPU fan curve (the chart) | 50:30, 60:45, 68:70, 74:85, 80:100, 95:100 | Fan 1 speed by temperature |
+| Speed: auto / manual, Manual speed | auto | Manual holds one speed, 0 to 100 |
+| Never below (auto) | 25 | Lowest speed in auto |
+| Fan 2: auto / on / off | auto | |
+| Fan 2 on / with fan 1 flat out / off under / for | 82 / 78 / 72 / 120 s | |
+| All full at | 95 °C | |
+| Minimum while busy | 80 | Spins fan 1 up when work starts |
+| Mode, Start / Full / Release | assist, 84 / 90 / 78 | When iLO's chassis fans step in |
+| iLO never below | 0 | A floor for the chassis fans, 0 to 100 |
+
+What the settings cannot do:
+
+- Manual gives way at the "Fan 2 on" temperature: the higher of manual and the
+  curve runs.
+- Fan 2 off is ignored on a hot card, a stalled fan 1, or with no temperature.
+- A 4-wire fan at 0 % may still turn (the tested one does about 520 rpm). Below
+  20 % the controller does not call a slow fan stalled.
+- iLO only takes a minimum. 0 leaves the chassis fans at iLO's own speed; it
+  cannot turn them lower than that.
+
+## The ESP32 by hand
+
+Firmware 2.0: `esp32/mi50_duo/mi50_duo.ino`, built as
+`firmware/mi50_duo.bin` (esp32 core 3.3.0; flash at address 0x0). After a
+change to the sketch, rebuild that file:
 
 ```bash
-arduino-cli compile -b esp32:esp32:esp32 esp32/mi50_duo
-arduino-cli upload -b esp32:esp32:esp32 -p /dev/ttyUSB0 esp32/mi50_duo
+arduino-cli compile -b esp32:esp32:esp32 --output-dir /tmp/duo esp32/mi50_duo
+cp /tmp/duo/mi50_duo.ino.merged.bin esp32/mi50_duo/firmware/mi50_duo.bin
 ```
 
-Bench check at 115200 baud: `SET pct=30 t=40 ttl=60` should slow fan 1. Fan 2
-stops after 2 minutes of cool `SET` lines. With nothing sent for `ttl` seconds
-both fans run full.
-
-Hand test, for checking the parts (stop fan-bridge first, or its `SET` lines
-keep coming):
+Hand test at 115200 baud (stop fan-bridge first, or its `SET` lines keep coming):
 
 | Line | What happens for 20 s (`sec=`, at most 60) |
 |---|---|
@@ -59,36 +117,7 @@ keep coming):
 | `TEST pct=30` | Fan 1 slows. `pct=0` asks it to stop; many PWM fans only crawl |
 | `TEST off` | Back to normal at once |
 
-A stalled fan 1, or a card at 82 °C or more, ignores the test.
-
-## Install on Unraid
-
-1. Plug the ESP32 into the server. Find it: `ls /dev/serial/by-id/`
-2. Note the image you run now (`docker tag fan-bridge:latest fan-bridge:before-duo`)
-   and copy your `data/settings.json` somewhere, so you can go back.
-3. Update this checkout to the branch with this file, keep your own
-   `docker-compose.yml` values (`ILO_HOST`, `/gpu/cardN` mounts, `.env`), then
-   `docker compose up -d --build`.
-4. Dashboard (port 5000), **Behaviour → Fan tiers**:
-
-| Setting | Value |
-|---|---|
-| GPU fans ESP32 | `/hostdev/serial/by-id/usb-...` |
-| Fan per card | empty (one duct for both cards) |
-| Fans wired | `1` |
-| Enabled (tiers) | on |
-| Mode | assist |
-| Assist start / full / release | 84 / 90 / 78 |
-| Assist GPU fan % | 95 |
-| Minimum while busy | 80 |
-| Argos URL, Argos cards | keep what you have (gives a head start on queued work) |
-
-5. Set the curve. The default curve is meant for big chassis fans and is too
-   gentle for one small fan:
-
-| °C | 50 | 60 | 68 | 74 | 80 | 95 |
-|---|---|---|---|---|---|---|
-| Fan % | 30 | 45 | 70 | 85 | 100 | 100 |
+A stalled fan 1, or a card at the "Fan 2 on" temperature or more, ignores the test.
 
 ### Why these numbers
 

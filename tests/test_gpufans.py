@@ -1,4 +1,5 @@
 """gpufans.py: GPU fans on an ESP32 for the fan tiers (fake sender, no network)."""
+import pathlib
 import os
 import sys
 import tempfile
@@ -215,3 +216,28 @@ def test_a_rising_temperature_is_resent_while_the_speed_stays(monkeypatch):
             break
         time.sleep(0.02)
     assert temps == [70.0, 83.0]
+
+
+def test_manual_speed_gives_way_to_a_hot_or_unread_card():
+    s = {**gpufans.DEFAULTS, "gpu_fans_mode": "manual", "gpu_fans_manual_pct": 10}
+    assert gpufans.manual_pct({**s, "gpu_fans_mode": "auto"}, 50, 60) is None
+    assert gpufans.manual_pct(s, 50, 60) == 10
+    assert gpufans.manual_pct(s, 82, 60) == 60
+    assert gpufans.manual_pct(s, None, 60) == 60
+    assert gpufans.wire_pcts([10, 0, 0], {**s, "gpu_fans_fitted": "1"}) == [10, 0, 0]
+
+
+def test_fan2_temperatures_are_kept_in_order():
+    saved = config.save({"gpu_fan2_on_c": 60, "gpu_fan2_max_c": 85, "gpu_fan2_off_c": 80, "gpu_fans_hot_c": 60})
+    assert (saved["gpu_fan2_off_c"], saved["gpu_fan2_max_c"], saved["gpu_fan2_on_c"], saved["gpu_fans_hot_c"]) \
+        == (59, 60, 60, 61)
+
+
+def test_one_click_setup_is_accepted_as_written():
+    import importlib.util
+    path = pathlib.Path(__file__).resolve().parent.parent / "tools" / "setup_duo.py"
+    spec = importlib.util.spec_from_file_location("setup_duo", path)
+    duo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(duo)
+    saved = config.save({**duo.SETTINGS, "gpu_fans_host": "/hostdev/serial/by-id/usb-x"})
+    assert {k: saved[k] for k in duo.SETTINGS} == duo.SETTINGS

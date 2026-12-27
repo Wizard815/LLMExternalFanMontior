@@ -76,13 +76,46 @@ def fitted_map(s: dict) -> dict:
     return {pci: c for pci, c in card_map(s).items() if c in ch}
 
 
+def manual_pct(s: dict, temp, auto: int):
+    """The speed the dashboard's manual mode asks for, or None in auto. Once a
+    card reaches the fan 2 temperature (or can't be read) manual gives way:
+    the higher of manual and the curve runs."""
+    if s.get("gpu_fans_mode") != "manual":
+        return None
+    want = int(s["gpu_fans_manual_pct"])
+    if temp is None or temp >= s["gpu_fan2_on_c"]:
+        return max(want, int(auto))
+    return want
+
+
+def floor_pct(s: dict) -> int:
+    """The lowest speed a fitted fan is sent: the minimum setting, or the
+    manual speed when that is lower."""
+    lo = int(s["gpu_fans_min_pct"])
+    return min(lo, int(s["gpu_fans_manual_pct"])) if s.get("gpu_fans_mode") == "manual" else lo
+
+
+def config_args(s: dict) -> str:
+    """The controller settings mi50_duo takes in each SET; other firmware ignores them."""
+    return (f"min={floor_pct(s)} f2={s['gpu_fan2_mode']} f2on={s['gpu_fan2_on_c']:.0f} "
+            f"f2max={s['gpu_fan2_max_c']:.0f} f2off={s['gpu_fan2_off_c']:.0f} "
+            f"f2sec={s['gpu_fan2_off_sec']:.0f} hot={s['gpu_fans_hot_c']:.0f}")
+
+
+def fix_order(d: dict) -> None:
+    """Fan 2 temperatures in order: off < flat out <= on < everything full."""
+    d["gpu_fan2_max_c"] = min(d["gpu_fan2_max_c"], d["gpu_fan2_on_c"])
+    d["gpu_fan2_off_c"] = min(d["gpu_fan2_off_c"], d["gpu_fan2_max_c"] - 1)
+    d["gpu_fans_hot_c"] = max(d["gpu_fans_hot_c"], d["gpu_fan2_on_c"] + 1)
+
+
 def wire_pcts(pcts: list, s: dict) -> list:
     """What goes to the ESP32: fitted channels never below gpu_fans_min_pct,
     empty channels 0. The firmware runs 0 at its 20 % minimum and only calls a
     fan stalled when asked for 25 % or more, so an empty header never reads as a
     stall (which would put the real fans at 100 %)."""
     ch = fitted(s)
-    return [max(int(p), s["gpu_fans_min_pct"]) if i in ch else 0 for i, p in enumerate(pcts)]
+    return [max(int(p), floor_pct(s)) if i in ch else 0 for i, p in enumerate(pcts)]
 
 
 def is_serial(host: str) -> bool:
@@ -169,7 +202,7 @@ def fans_arg(s: dict) -> str:
     return ",".join(str(i + 1) for i in sorted(fitted(s)))
 
 
-def serial_line(pct, ttl: int, failsafe: int, temp=None, fans=None) -> str:
+def serial_line(pct, ttl: int, failsafe: int, temp=None, fans=None, extra=None) -> str:
     pcts = list(pct) if isinstance(pct, (list, tuple)) else None
     parts = [f"pct={int(max(pcts) if pcts else pct)}"]
     if pcts:
@@ -179,10 +212,12 @@ def serial_line(pct, ttl: int, failsafe: int, temp=None, fans=None) -> str:
         parts.append(f"t={temp:.1f}")
     if fans:
         parts.append(f"fans={fans}")
+    if extra:
+        parts.append(extra)
     return "SET " + " ".join(parts)
 
 
-def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.0, fans=None) -> dict:
+def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.0, fans=None, extra=None) -> dict:
     """pct: one speed for all fans, or a list (one per fan): then pct= is the
     highest (older firmware) and pcts= carries each fan's own. host is an
     address (HTTP) or a serial port (/dev/..., USB)."""
@@ -190,7 +225,7 @@ def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.
         link = _links.get(host)
         if link is None:
             link = _links[host] = SerialLink(host)
-        return link.command(serial_line(pct, ttl, failsafe, temp, fans), timeout)
+        return link.command(serial_line(pct, ttl, failsafe, temp, fans, extra), timeout)
     pcts = list(pct) if isinstance(pct, (list, tuple)) else None
     q = {"pct": int(max(pcts) if pcts else pct), "ttl": int(ttl), "fs": int(failsafe)}
     if pcts:
@@ -272,10 +307,12 @@ class GpuFans:
             pct, pcts, detect_ts, _ = last
             temp = self._sent_temp = self._temp
             t0 = time.time()
+            host = s["gpu_fans_host"].strip()
+            more = {"extra": config_args(s)} if is_serial(host) else {}
             try:
-                self.esp = self.sender(s["gpu_fans_host"].strip(), wire_pcts(pcts, s),
+                self.esp = self.sender(host, wire_pcts(pcts, s),
                                        int(s["gpu_fans_ttl_sec"]), s["gpu_fans_failsafe_pct"], temp,
-                                       fans=fans_arg(s))
+                                       fans=fans_arg(s), **more)
                 ok, self.fails = True, 0
                 flags = self.esp.get("stalled") or []
                 self.stalled = [i + 1 for i in sorted(fitted(s)) if i < len(flags) and flags[i]]
@@ -303,6 +340,15 @@ DEFAULTS = {
     "gpu_fans_min_pct": 25,         # never below this while fan-bridge runs them
     "gpu_fans_failsafe_pct": 100,   # the ESP32 runs this when it stops hearing from us
     "gpu_fans_ttl_sec": 15,
+    "gpu_fans_mode": "auto",        # auto (the curve) or manual
+    "gpu_fans_manual_pct": 50,
+    # Used by the mi50_duo controller (two fans in one duct), USB only:
+    "gpu_fan2_mode": "auto",        # auto, on or off
+    "gpu_fan2_on_c": 82,            # backup fan on
+    "gpu_fan2_max_c": 78,           # or here with fan 1 already flat out
+    "gpu_fan2_off_c": 72,           # off again after gpu_fan2_off_sec under this
+    "gpu_fan2_off_sec": 120,
+    "gpu_fans_hot_c": 95,           # everything full
 }
 
 SCHEMA = {
@@ -312,4 +358,12 @@ SCHEMA = {
     "gpu_fans_min_pct": (int, 0, 100),
     "gpu_fans_failsafe_pct": (int, 30, 100),
     "gpu_fans_ttl_sec": (float, 5, 120),
+    "gpu_fans_mode": (str, ("auto", "manual"), None),
+    "gpu_fans_manual_pct": (int, 0, 100),
+    "gpu_fan2_mode": (str, ("auto", "on", "off"), None),
+    "gpu_fan2_on_c": (float, 50, 90),
+    "gpu_fan2_max_c": (float, 45, 90),
+    "gpu_fan2_off_c": (float, 40, 89),
+    "gpu_fan2_off_sec": (float, 10, 900),
+    "gpu_fans_hot_c": (float, 60, 100),
 }

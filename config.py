@@ -385,6 +385,7 @@ def _fix_order(d: dict) -> dict:
         d["assist_full_c"] = d["assist_start_c"] + 1
     if d["assist_release_c"] >= d["assist_start_c"]:
         d["assist_release_c"] = d["assist_start_c"] - 1
+    gpufans.fix_order(d)
     return d
 
 
