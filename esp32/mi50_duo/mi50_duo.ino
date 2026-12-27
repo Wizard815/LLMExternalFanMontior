@@ -19,7 +19,7 @@
 
 #include <Arduino.h>
 
-#define FW_VERSION "mi50-duo-1.1"
+#define FW_VERSION "mi50-duo-1.2"
 
 static const int PWM_PIN = 18;     // to fan 1's PWM wire through 1k
 static const int TACH_PIN = 19;    // fan 1 tach, pull-up to 3.3 V
@@ -94,7 +94,8 @@ static void measure() {
   interrupts();
   rpm = (int)((uint64_t)n * 30000 / (now - rpmAtMs));   // 2 pulses per turn
   rpmAtMs = now;
-  if (rpm < STALL_RPM) {
+  bool stopAsked = testMs && testPct == 0;       // a stopped fan is no stall then
+  if (rpm < STALL_RPM && !stopAsked) {
     if (!low) { low = true; lowSinceMs = now; }
     stalled = now - lowSinceMs >= STALL_AFTER_MS;
   } else {
@@ -123,7 +124,7 @@ static const char *value(const char *line, const char *key) {
 
 static void testLine(const char *line) {
   const char *v;
-  testPct = (v = value(line, "pct")) ? constrain(atoi(v), MIN_PCT, 100) : -1;
+  testPct = (v = value(line, "pct")) ? constrain(atoi(v), 0, 100) : -1;   // 0: try to stop fan 1
   testFan2 = (v = value(line, "fan2")) ? atoi(v) != 0 : -1;
   testAtMs = millis();
   testMs = strcmp(line, "TEST off") ? (uint32_t)constrain((v = value(line, "sec")) ? atoi(v) : 20, 1, 60) * 1000 : 0;

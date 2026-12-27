@@ -157,3 +157,10 @@ def test_hand_test_never_beats_a_hot_card_or_a_stall(board):
     out = board(send(50, 85), "TEST fan2=0 pct=30", "TEST off", send(30, 40), "run 6 0", "TEST fan2=0 pct=30")
     assert out[1]["fan2"] and out[1]["pct"] == 50
     assert out[-1]["stalled"][0] and out[-1]["fan2"] and out[-1]["pct"] == 100
+
+
+def test_hand_test_can_stop_both_fans_without_calling_it_a_stall(board):
+    out = board("TEST fan2=0 pct=0 sec=30", "pins", "run 10 0", "STATUS", "run 21 2000", "STATUS")
+    assert out[1] == {"relay": 1, "duty": 0}
+    assert out[2]["mode"] == "test" and out[2]["pct"] == 0 and not out[2]["stalled"][0]
+    assert out[3]["mode"] == "failsafe" and out[3]["pct"] == 100 and out[3]["fan2"]

@@ -56,7 +56,7 @@ keep coming):
 |---|---|
 | `TEST fan2=0` | Relay clicks, fan 2 stops |
 | `TEST fan2=1` | Fan 2 runs |
-| `TEST pct=30` | Fan 1 slows |
+| `TEST pct=30` | Fan 1 slows. `pct=0` asks it to stop; many PWM fans only crawl |
 | `TEST off` | Back to normal at once |
 
 A stalled fan 1, or a card at 82 °C or more, ignores the test.
