@@ -124,6 +124,11 @@ DEFAULTS = {
     "load_power_w": 100,
     "load_busy_pct": 50,
     "busy_floor_pct": 0,
+    # Programs on the GPUs (KFD list): the duct fans stay at gpu_proc_floor_pct
+    # or more while one holds memory, and a new one counts as busy for
+    # gpu_proc_boost_sec, so the fans move before the heat.
+    "gpu_proc_floor_pct": 35,
+    "gpu_proc_boost_sec": 30,
 
     "min_fan_pct": 0,
     # Highest minimum fan-bridge asks iLO for (100 = no cap). Above
@@ -229,6 +234,8 @@ SCHEMA = {
     "idle_step_down_sec": (float, 1, 600),
     "remember_sec": (float, 0, 3600),
     "busy_floor_pct": (int, 0, 100),
+    "gpu_proc_floor_pct": (int, 0, 100),
+    "gpu_proc_boost_sec": (float, 0, 600),
     "argos_url": (str, None, 200),
     "argos_models": (str, None, 500),
     "argos_cards": (str, None, 200),

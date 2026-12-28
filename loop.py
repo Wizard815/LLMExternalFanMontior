@@ -41,6 +41,7 @@ sensor read; only the newest requested value is ever sent.
 """
 
 import collections
+import os
 import queue
 import threading
 import time
@@ -214,6 +215,45 @@ def loaded_cards(gpus: list, s: dict) -> list:
     return [g["card"] for g in gpus
             if (g.get("power_w") is not None and g["power_w"] >= s["load_power_w"])
             or (g.get("busy_pct") is not None and g["busy_pct"] >= s["load_busy_pct"])]
+
+
+KFD_PROC = "/sys/class/kfd/kfd/proc"
+
+
+def gpu_procs(root: str = KFD_PROC) -> set:
+    """PIDs of the programs holding memory on an AMD GPU (the kernel's KFD
+    list). Empty when nothing does, or the list can't be read."""
+    out = set()
+    try:
+        pids = os.listdir(root)
+    except OSError:
+        return out
+    for pid in pids:
+        try:
+            for name in os.listdir(os.path.join(root, pid)):
+                if name.startswith("vram_"):
+                    with open(os.path.join(root, pid, name)) as f:
+                        if int(f.read().strip() or 0) > 0:
+                            out.add(pid)
+                            break
+        except (OSError, ValueError):
+            continue          # it exited while we looked
+    return out
+
+
+class ProcWatch:
+    """A program that just appeared on a GPU is about to work: count that as
+    busy for gpu_proc_boost_sec, before any power or temperature shows it."""
+
+    def __init__(self):
+        self.seen = None
+        self.until = 0.0
+
+    def update(self, pids: set, now: float, s: dict) -> bool:
+        if self.seen is not None and pids - self.seen:
+            self.until = now + s["gpu_proc_boost_sec"]
+        self.seen = set(pids)
+        return now < self.until
 
 
 def activity(loaded: list, argos: dict) -> tuple:
@@ -578,6 +618,7 @@ def run_forever(ilo) -> None:
     gpu_pending = None          # (floor, pcts) asked of the GPU fans, not yet answered
     gpu_pcts = None             # per-channel speeds the GPU fans' ESP32 last accepted
     per_card = PerCardFans()
+    procs_watch = ProcWatch()
     per_card_state = []
     was_tiers = False
     no_temps = 0
@@ -688,6 +729,10 @@ def run_forever(ilo) -> None:
         loaded = loaded_cards(gpus, s)
         argos = models.fresh()
         busy, idle, busy_why = activity(loaded, argos)
+        procs = gpu_procs()
+        if procs_watch.update(procs, now, s):
+            busy, idle = True, False
+            busy_why = "; ".join(x for x in (busy_why, "a program just started on a GPU") if x)
 
         # Baseline: what iLO does on its own. Learned while it is in charge and settled.
         with _lock:
@@ -800,6 +845,9 @@ def run_forever(ilo) -> None:
             else:
                 pcts, per_card_state = [desired] * gpufans.FAN_COUNT, []
                 gpu_fan = max(desired, s["gpu_fans_min_pct"])
+            if procs:          # something holds a GPU: keep the duct fans a step up
+                pcts = [max(p, s["gpu_proc_floor_pct"]) for p in pcts]
+                gpu_fan = max(gpu_fan, s["gpu_proc_floor_pct"])
             manual = gpufans.manual_pct(s, temp, gpu_fan)
             if manual is not None:
                 pcts, gpu_fan = [manual] * gpufans.FAN_COUNT, manual
@@ -874,7 +922,7 @@ def run_forever(ilo) -> None:
                 loaded_cards=loaded, busy=busy, idle=idle, busy_why=busy_why, last_poll_ts=now,
                 tiers=tiers, ilo_want_pct=ilo_want, assist_pct=a_pct, assist_phase=a_phase, assist_why=a_why,
                 gpu_fan_pct=gpu_fan, gpu_fans=gfans.snapshot() if gfans.configured(s) else {},
-                gpu_fan_cards=per_card_state if tiers else [],
+                gpu_fan_cards=per_card_state if tiers else [], gpu_procs=len(procs),
                 gpu_fan_unfanned=unf_state,
                 last_error=None if temp is not None else state["last_error"],
             )

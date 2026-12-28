@@ -317,7 +317,7 @@ const QUICK = [
 ];
 const FIELDS = [
   ['Duct fans', 'The curve above drives fan 1. The backup fan comes on by temperature, or if fan 1 is flat out or stalled. No setting keeps it off on a hot card or a stalled fan.', [
-    ['gpu_fans_min_pct', 'Fan 1 never below', '%'], ['busy_floor_pct', 'While a model is working, at least', '%'],
+    ['gpu_fans_min_pct', 'Fan 1 never below', '%'], ['busy_floor_pct', 'While a model is working, at least', '%'], ['gpu_proc_floor_pct', 'While a program holds a GPU, at least', '%'], ['gpu_proc_boost_sec', 'A new program counts as working for', 's'],
     ['gpu_fan2_on_c', 'Backup on', 'temp'], ['gpu_fan2_max_c', 'or with fan 1 flat out', 'temp'], ['gpu_fan2_off_c', 'Backup off under', 'temp'], ['gpu_fan2_off_sec', 'for this long', 's'], ['gpu_fans_hot_c', 'All full at', 'temp']]],
   ['Chassis fans (iLO backup)', 'They step in when a card is at “Start” with the duct fans flat out, ramp to 100% at “Full”, and step down once the card is under “Release”. 0 leaves them at whatever iLO does itself; iLO only takes a minimum.', [
     ['assist_enabled', 'Duct fans lead, chassis fans back them up', 'bool'], ['assist_floor_pct', 'Never below', '%'], ['assist_start_c', 'Start', 'temp'], ['assist_min_pct', 'Start at', '%'], ['assist_full_c', 'Full', 'temp'], ['assist_release_c', 'Release under', 'temp'], ['fan_cap_pct', 'Never ask above', '%'], ['fan_cap_release_c', 'Cap lifted at', 'temp']]],

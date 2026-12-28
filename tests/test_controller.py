@@ -306,3 +306,19 @@ def test_cap_survives_a_reload():
     config._cache["mtime"] = None
     s = config.load()
     assert s["fan_cap_pct"] == 40 and s["fan_cap_release_c"] == 95
+
+
+def test_gpu_programs_are_read_from_the_kernel_list(tmp_path):
+    for pid, vram in (("10", "4096"), ("11", "0")):
+        (tmp_path / pid).mkdir()
+        (tmp_path / pid / "vram_1234").write_text(vram)
+    assert loop.gpu_procs(str(tmp_path)) == {"10"}
+    assert loop.gpu_procs(str(tmp_path / "missing")) == set()
+
+
+def test_a_new_gpu_program_counts_as_busy_for_a_while():
+    watch, s = loop.ProcWatch(), {"gpu_proc_boost_sec": 30}
+    assert not watch.update({"10"}, 100, s)          # already there at start
+    assert watch.update({"10", "12"}, 101, s)
+    assert watch.update({"10", "12"}, 130, s)
+    assert not watch.update({"10", "12"}, 132, s)
