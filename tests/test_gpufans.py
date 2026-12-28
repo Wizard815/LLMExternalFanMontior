@@ -241,3 +241,12 @@ def test_one_click_setup_is_accepted_as_written():
     spec.loader.exec_module(duo)
     saved = config.save({**duo.SETTINGS, "gpu_fans_host": "/hostdev/serial/by-id/usb-x"})
     assert {k: saved[k] for k in duo.SETTINGS} == duo.SETTINGS
+
+
+def test_every_setting_on_the_dashboard_exists():
+    import re
+    page = (pathlib.Path(__file__).resolve().parent.parent / "static" / "index.html").read_text()
+    keys = set(re.findall(r"\['([a-z][a-z0-9_]+)', '[^']*', '(?:%|s|W|temp|dT|text|bool|curve|select:[^']*|)'\]", page))
+    known = set(config.SCHEMA) | set(config.CURVE_KEYS) | set(config.SPECIAL_KEYS)
+    assert {"gpu_fans_mode", "gpu_fan2_mode", "assist_floor_pct"} <= keys
+    assert not keys - known

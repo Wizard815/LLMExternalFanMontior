@@ -106,7 +106,7 @@ state = {
     "last_error": None,
     "recent_log": [],
 }
-history = collections.deque(maxlen=HISTORY_LEN)   # [ts, control_c, floor_pct, ilo_fan_avg, control_target_c]
+history = collections.deque(maxlen=HISTORY_LEN)   # [ts, control_c, floor_pct, ilo_fan_avg, control_target_c, gpu_fan_pct]
 _ilo_wake = threading.Event()
 
 
@@ -705,6 +705,10 @@ def run_forever(ilo) -> None:
                  ("Fan tiers off: iLO follows the curve again"
                   + (f" (GPU fans: {gfans.error or 'ESP32 not answering'}; the ESP32 fails safe on its own)." if s["assist_enabled"] and gfans.configured(s) else ".")))
             was_tiers = tiers
+            # The floor belongs to whichever fans follow the curve: the other
+            # group must not inherit it. Decided afresh from this cycle on.
+            ctl, per_card = FloorController(), PerCardFans()
+            gpu_pending = gpu_pcts = None
         if tiers:
             # The curve drives the GPU fans, which nothing else runs: their own minimum is the baseline.
             baseline, b_src = s["gpu_fans_min_pct"], "GPU fan minimum"
@@ -777,7 +781,8 @@ def run_forever(ilo) -> None:
                     busy=busy, idle=idle, baseline=baseline, fans_now=fans_avg)
                 reason = _reason(hot, predicted_over, rate, phase, busy_why)
 
-        capped = fan_cap.apply(desired, phase, temp, s, now)
+        # The fan cap is a noise limit for the chassis fans: it never holds the duct fans back.
+        capped = desired if tiers else fan_cap.apply(desired, phase, temp, s, now)
         if capped != desired:
             desired = capped
             reason = f"{reason}; capped at {capped}%"
@@ -817,6 +822,8 @@ def run_forever(ilo) -> None:
             asst.decide(None, None, now, {**s, "assist_enabled": False})
             a_pct, a_phase, a_why = None, ("off" if not s["assist_enabled"] else "no GPU fans"), ""
             ilo_want, ilo_main = desired, True
+        if tiers:
+            ilo_want = fan_cap.apply(ilo_want, phase, temp, s, now)
         ilo_want = max(ilo_want, s["assist_floor_pct"])
         if ilo_want != ilo_applied and ilo_want != pending:
             pending = ilo_want
@@ -851,7 +858,8 @@ def run_forever(ilo) -> None:
                 history.append([round(now, 1),
                                 round(temp, 1) if temp is not None else None,
                                 ctl.floor, fans_avg,
-                                round(hot["target"], 1) if hot.get("target") is not None else None])
+                                round(hot["target"], 1) if hot.get("target") is not None else None,
+                                gpu_fan])
             state.update(
                 gpus=gpus, control_c=temp, control_card=hot.get("card"), control_source=hot.get("source"),
                 control_target_c=round(hot["target"], 1) if hot.get("target") is not None else None,
@@ -864,7 +872,7 @@ def run_forever(ilo) -> None:
                 baseline_pct=baseline, baseline_source=b_src,
                 phase=phase, countdown_sec=countdown, reason=reason,
                 loaded_cards=loaded, busy=busy, idle=idle, busy_why=busy_why, last_poll_ts=now,
-                tiers=tiers, assist_pct=a_pct, assist_phase=a_phase, assist_why=a_why,
+                tiers=tiers, ilo_want_pct=ilo_want, assist_pct=a_pct, assist_phase=a_phase, assist_why=a_why,
                 gpu_fan_pct=gpu_fan, gpu_fans=gfans.snapshot() if gfans.configured(s) else {},
                 gpu_fan_cards=per_card_state if tiers else [],
                 gpu_fan_unfanned=unf_state,
