@@ -250,3 +250,25 @@ def test_every_setting_on_the_dashboard_exists():
     known = set(config.SCHEMA) | set(config.CURVE_KEYS) | set(config.SPECIAL_KEYS)
     assert {"gpu_fans_mode", "gpu_fan2_mode", "assist_floor_pct"} <= keys
     assert not keys - known
+
+
+def test_the_containers_view_of_a_usb_port_is_serial_not_a_web_address():
+    for host in ("/dev/ttyUSB0", "/hostdev/serial/by-id/usb-1a86", "serial:/hostdev/ttyUSB0"):
+        assert gpufans.is_serial(host)
+    assert not gpufans.is_serial("192.0.2.5")
+
+
+def test_a_port_saved_while_the_sender_waits_does_not_lose_the_first_speed():
+    sent = []
+    config.save({"gpu_fans_host": ""})
+    fans = gpufans.GpuFans(lambda host, pct, *a, **k: sent.append(host) or {"stalled": []})
+    threading.Thread(target=fans.run, daemon=True).start()
+    time.sleep(0.3)                          # waiting, with no port yet
+    config.save({"gpu_fans_host": "192.0.2.7"})
+    fans.request(60, temp=50)
+    for _ in range(50):
+        if sent:
+            break
+        time.sleep(0.05)
+    config.save({"gpu_fans_host": ""})
+    assert sent[:1] == ["192.0.2.7"]

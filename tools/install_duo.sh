@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 die() { echo "$*" >&2; exit 1; }
 
 [ -f secrets/ilo_creds.json ] || die "secrets/ilo_creds.json is missing (see ilo_creds.json.example)."
-grep -q 'ILO_HOST=CHANGE_ME' docker-compose.yml && die "Set ILO_HOST in docker-compose.yml first."
+docker compose config | grep -q 'ILO_HOST.*CHANGE_ME' && die "Set ILO_HOST (docker-compose.yml or your override) first."
 
 port="${1:-}"
 if [ -z "$port" ]; then

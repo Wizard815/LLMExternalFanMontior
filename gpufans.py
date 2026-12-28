@@ -119,7 +119,7 @@ def wire_pcts(pcts: list, s: dict) -> list:
 
 
 def is_serial(host: str) -> bool:
-    return host.startswith("/dev/") or host.startswith("serial:")
+    return host.startswith(("/dev/", "/hostdev/", "serial:"))   # /hostdev: the host's /dev in the container
 
 
 class SerialLink:
@@ -297,6 +297,7 @@ class GpuFans:
                 if self._want is None:
                     self._cv.wait(timeout=max(1.0, s["gpu_fans_ttl_sec"] / 3))
                 want, self._want = self._want, None
+            s = config.load()      # the port may have been saved while we waited
             if not self.configured(s):
                 self.fails, self.error, self.stalled = 0, None, []
                 continue
