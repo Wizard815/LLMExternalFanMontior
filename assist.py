@@ -147,6 +147,7 @@ DEFAULTS = {
     "assist_gpu_fan_pct": 95,
     "assist_min_pct": 40,
     "assist_release_c": 86,
+    "assist_floor_pct": 0,            # system fans never below, whatever the tiers say
 }
 
 SCHEMA = {
@@ -157,4 +158,5 @@ SCHEMA = {
     "assist_gpu_fan_pct": (int, 50, 100),
     "assist_min_pct": (int, 10, 100),
     "assist_release_c": (float, 50, 104),
+    "assist_floor_pct": (int, 0, 100),
 }

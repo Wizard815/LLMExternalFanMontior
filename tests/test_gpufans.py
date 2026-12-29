@@ -1,4 +1,5 @@
 """gpufans.py: GPU fans on an ESP32 for the fan tiers (fake sender, no network)."""
+import pathlib
 import os
 import sys
 import tempfile
@@ -114,7 +115,9 @@ def _fake_esp(master, replies):
 
 def test_usb_serial_link_writes_set_lines_and_skips_debug_text():
     import pty
+    import tty
     master, slave = pty.openpty()
+    tty.setraw(slave)      # no echo back to the fake ESP32, as the real port is set up
     seen = []
     threading.Thread(target=_fake_esp, args=(master, seen), daemon=True).start()
     link = gpufans.SerialLink("serial:/dev/fake", opener=lambda path: os.dup(slave))
@@ -182,3 +185,90 @@ def test_card_without_a_fan_makes_ilo_follow_its_curve():
     both = {"0000:88:00.0": 0, "0000:b1:00.0": 1}
     assert pc.unfanned(gpus, both, 60, 38, s) == (None, None)      # every card has a fan
     assert pc.unfanned(gpus, {}, 60, 38, s) == (None, None)        # no map: nothing to tell apart
+
+
+def test_a_stalled_fitted_fan_drops_the_tiers_until_it_turns_again(monkeypatch):
+    stalled = [True, False, False]
+    s = dict(gpufans.DEFAULTS, gpu_fans_host="x", gpu_fans_fitted="1", gpu_fans_ttl_sec=5)
+    monkeypatch.setattr(config, "load", lambda: s)
+    g = gpufans.GpuFans(sender=lambda *a, **k: {"fw": "t", "stalled": list(stalled)})
+    threading.Thread(target=g.run, daemon=True).start()
+    g.request(40)
+    g.results.get(timeout=2)
+    assert not g.link_ok() and g.snapshot()["error"] == "fan 1 stalled"
+    stalled[0] = False
+    g.request(45)
+    g.results.get(timeout=2)
+    assert g.link_ok() and g.snapshot()["error"] is None
+
+
+def test_a_rising_temperature_is_resent_while_the_speed_stays(monkeypatch):
+    temps = []
+    s = dict(gpufans.DEFAULTS, gpu_fans_host="x", gpu_fans_fitted="1", gpu_fans_ttl_sec=60)
+    monkeypatch.setattr(config, "load", lambda: s)
+    g = gpufans.GpuFans(sender=lambda host, pcts, ttl, fs, temp=None, **k: temps.append(temp) or {"fw": "t"})
+    threading.Thread(target=g.run, daemon=True).start()
+    g.request(100, temp=70.0)
+    g.results.get(timeout=2)
+    g.heat(83.0)
+    for _ in range(100):
+        if temps[-1] == 83.0:
+            break
+        time.sleep(0.02)
+    assert temps == [70.0, 83.0]
+
+
+def test_manual_speed_gives_way_to_a_hot_or_unread_card():
+    s = {**gpufans.DEFAULTS, "gpu_fans_mode": "manual", "gpu_fans_manual_pct": 10}
+    assert gpufans.manual_pct({**s, "gpu_fans_mode": "auto"}, 50, 60) is None
+    assert gpufans.manual_pct(s, 50, 60) == 10
+    assert gpufans.manual_pct(s, 82, 60) == 60
+    assert gpufans.manual_pct(s, None, 60) == 60
+    assert gpufans.wire_pcts([10, 0, 0], {**s, "gpu_fans_fitted": "1"}) == [10, 0, 0]
+
+
+def test_fan2_temperatures_are_kept_in_order():
+    saved = config.save({"gpu_fan2_on_c": 60, "gpu_fan2_max_c": 85, "gpu_fan2_off_c": 80, "gpu_fans_hot_c": 60})
+    assert (saved["gpu_fan2_off_c"], saved["gpu_fan2_max_c"], saved["gpu_fan2_on_c"], saved["gpu_fans_hot_c"]) \
+        == (59, 60, 60, 61)
+
+
+def test_one_click_setup_is_accepted_as_written():
+    import importlib.util
+    path = pathlib.Path(__file__).resolve().parent.parent / "tools" / "setup_duo.py"
+    spec = importlib.util.spec_from_file_location("setup_duo", path)
+    duo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(duo)
+    saved = config.save({**duo.SETTINGS, "gpu_fans_host": "/hostdev/serial/by-id/usb-x"})
+    assert {k: saved[k] for k in duo.SETTINGS} == duo.SETTINGS
+
+
+def test_every_setting_on_the_dashboard_exists():
+    import re
+    page = (pathlib.Path(__file__).resolve().parent.parent / "static" / "index.html").read_text()
+    keys = set(re.findall(r"\['([a-z][a-z0-9_]+)', '[^']*', '(?:%|s|W|temp|dT|text|bool|curve|select:[^']*|)'\]", page))
+    known = set(config.SCHEMA) | set(config.CURVE_KEYS) | set(config.SPECIAL_KEYS)
+    assert {"gpu_fans_mode", "gpu_fan2_mode", "assist_floor_pct"} <= keys
+    assert not keys - known
+
+
+def test_the_containers_view_of_a_usb_port_is_serial_not_a_web_address():
+    for host in ("/dev/ttyUSB0", "/hostdev/serial/by-id/usb-1a86", "serial:/hostdev/ttyUSB0"):
+        assert gpufans.is_serial(host)
+    assert not gpufans.is_serial("192.0.2.5")
+
+
+def test_a_port_saved_while_the_sender_waits_does_not_lose_the_first_speed():
+    sent = []
+    config.save({"gpu_fans_host": ""})
+    fans = gpufans.GpuFans(lambda host, pct, *a, **k: sent.append(host) or {"stalled": []})
+    threading.Thread(target=fans.run, daemon=True).start()
+    time.sleep(0.3)                          # waiting, with no port yet
+    config.save({"gpu_fans_host": "192.0.2.7"})
+    fans.request(60, temp=50)
+    for _ in range(50):
+        if sent:
+            break
+        time.sleep(0.05)
+    config.save({"gpu_fans_host": ""})
+    assert sent[:1] == ["192.0.2.7"]

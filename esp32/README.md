@@ -4,6 +4,9 @@ Drives three 4-pin PWM 140 mm fans that cool a JBOD's drive bays. fan-bridge
 sends it a speed every few seconds; the ESP32 reads the fans' tach and an
 optional exhaust probe, and falls back to safe speeds on its own.
 
+For one duct with a main PWM fan and a relay backup fan, use the separate
+`mi50_duo` sketch: [docs/gpu-fans/TWO-FAN-RELAY.md](../docs/gpu-fans/TWO-FAN-RELAY.md).
+
 ## GPU fans (one fan per MI50, firmware 1.3.0+)
 
 First time, or fewer fans than cards: follow [docs/gpu-fans/ONE-FAN.md](../docs/gpu-fans/ONE-FAN.md)

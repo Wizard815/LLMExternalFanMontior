@@ -41,6 +41,7 @@ sensor read; only the newest requested value is ever sent.
 """
 
 import collections
+import os
 import queue
 import threading
 import time
@@ -106,7 +107,7 @@ state = {
     "last_error": None,
     "recent_log": [],
 }
-history = collections.deque(maxlen=HISTORY_LEN)   # [ts, control_c, floor_pct, ilo_fan_avg, control_target_c]
+history = collections.deque(maxlen=HISTORY_LEN)   # [ts, control_c, floor_pct, ilo_fan_avg, control_target_c, gpu_fan_pct]
 _ilo_wake = threading.Event()
 
 
@@ -214,6 +215,45 @@ def loaded_cards(gpus: list, s: dict) -> list:
     return [g["card"] for g in gpus
             if (g.get("power_w") is not None and g["power_w"] >= s["load_power_w"])
             or (g.get("busy_pct") is not None and g["busy_pct"] >= s["load_busy_pct"])]
+
+
+KFD_PROC = "/sys/class/kfd/kfd/proc"
+
+
+def gpu_procs(root: str = KFD_PROC) -> set:
+    """PIDs of the programs holding memory on an AMD GPU (the kernel's KFD
+    list). Empty when nothing does, or the list can't be read."""
+    out = set()
+    try:
+        pids = os.listdir(root)
+    except OSError:
+        return out
+    for pid in pids:
+        try:
+            for name in os.listdir(os.path.join(root, pid)):
+                if name.startswith("vram_"):
+                    with open(os.path.join(root, pid, name)) as f:
+                        if int(f.read().strip() or 0) > 0:
+                            out.add(pid)
+                            break
+        except (OSError, ValueError):
+            continue          # it exited while we looked
+    return out
+
+
+class ProcWatch:
+    """A program that just appeared on a GPU is about to work: count that as
+    busy for gpu_proc_boost_sec, before any power or temperature shows it."""
+
+    def __init__(self):
+        self.seen = None
+        self.until = 0.0
+
+    def update(self, pids: set, now: float, s: dict) -> bool:
+        if self.seen is not None and pids - self.seen:
+            self.until = now + s["gpu_proc_boost_sec"]
+        self.seen = set(pids)
+        return now < self.until
 
 
 def activity(loaded: list, argos: dict) -> tuple:
@@ -578,6 +618,7 @@ def run_forever(ilo) -> None:
     gpu_pending = None          # (floor, pcts) asked of the GPU fans, not yet answered
     gpu_pcts = None             # per-channel speeds the GPU fans' ESP32 last accepted
     per_card = PerCardFans()
+    procs_watch = ProcWatch()
     per_card_state = []
     was_tiers = False
     no_temps = 0
@@ -655,7 +696,7 @@ def run_forever(ilo) -> None:
             cmap = gpufans.fitted_map(s)
             if cmap and r["pcts"] != gpu_pcts:
                 per_card.commit(cmap, r["pcts"])
-                _log("GPU fans: " + ", ".join(f"fan {ch + 1} ({pci}) {max(r['pcts'][ch], s['gpu_fans_min_pct'])}%"
+                _log("GPU fans: " + ", ".join(f"fan {ch + 1} ({pci}) {max(r['pcts'][ch], gpufans.floor_pct(s))}%"
                                               for pci, ch in sorted(cmap.items(), key=lambda kv: kv[1])) + ".")
             gpu_pcts = r["pcts"]
             old = ctl.floor
@@ -667,9 +708,9 @@ def run_forever(ilo) -> None:
                 lat = {"pct": r["pct"], "patch_ms": round((r["t1"] - r["t0"]) * 1000), "ts": r["t1"],
                        "detect_to_applied_ms": round((r["t1"] - r["detect_ts"]) * 1000) if r["detect_ts"] else None}
                 _set(latency=lat)
-                _log(f"GPU fans \u2191 {max(r['pct'], s['gpu_fans_min_pct'])}% ({state['reason']}).")
+                _log(f"GPU fans \u2191 {max(r['pct'], gpufans.floor_pct(s))}% ({state['reason']}).")
             else:
-                _log(f"GPU fans \u2193 {max(r['pct'], s['gpu_fans_min_pct'])}%.")
+                _log(f"GPU fans \u2193 {max(r['pct'], gpufans.floor_pct(s))}%.")
 
         if s["paused"]:
             if last_phase != "paused":
@@ -688,6 +729,10 @@ def run_forever(ilo) -> None:
         loaded = loaded_cards(gpus, s)
         argos = models.fresh()
         busy, idle, busy_why = activity(loaded, argos)
+        procs = gpu_procs()
+        if procs_watch.update(procs, now, s):
+            busy, idle = True, False
+            busy_why = "; ".join(x for x in (busy_why, "a program just started on a GPU") if x)
 
         # Baseline: what iLO does on its own. Learned while it is in charge and settled.
         with _lock:
@@ -703,8 +748,12 @@ def run_forever(ilo) -> None:
         if tiers != was_tiers:
             _log("Fan tiers on: the GPU fans follow the curve, iLO's fans assist." if tiers else
                  ("Fan tiers off: iLO follows the curve again"
-                  + (f" (GPU fans' ESP32 unreachable: {gfans.error}; it fails safe on its own)." if s["assist_enabled"] and gfans.configured(s) else ".")))
+                  + (f" (GPU fans: {gfans.error or 'ESP32 not answering'}; the ESP32 fails safe on its own)." if s["assist_enabled"] and gfans.configured(s) else ".")))
             was_tiers = tiers
+            # The floor belongs to whichever fans follow the curve: the other
+            # group must not inherit it. Decided afresh from this cycle on.
+            ctl, per_card = FloorController(), PerCardFans()
+            gpu_pending = gpu_pcts = None
         if tiers:
             # The curve drives the GPU fans, which nothing else runs: their own minimum is the baseline.
             baseline, b_src = s["gpu_fans_min_pct"], "GPU fan minimum"
@@ -777,12 +826,14 @@ def run_forever(ilo) -> None:
                     busy=busy, idle=idle, baseline=baseline, fans_now=fans_avg)
                 reason = _reason(hot, predicted_over, rate, phase, busy_why)
 
-        capped = fan_cap.apply(desired, phase, temp, s, now)
+        # The fan cap is a noise limit for the chassis fans: it never holds the duct fans back.
+        capped = desired if tiers else fan_cap.apply(desired, phase, temp, s, now)
         if capped != desired:
             desired = capped
             reason = f"{reason}; capped at {capped}%"
         detect = ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None
         unf_pct, unf_state = None, None
+        gfans.heat(temp)
         if tiers:
             cmap = gpufans.fitted_map(s)
             if cmap:
@@ -794,6 +845,12 @@ def run_forever(ilo) -> None:
             else:
                 pcts, per_card_state = [desired] * gpufans.FAN_COUNT, []
                 gpu_fan = max(desired, s["gpu_fans_min_pct"])
+            if procs:          # something holds a GPU: keep the duct fans a step up
+                pcts = [max(p, s["gpu_proc_floor_pct"]) for p in pcts]
+                gpu_fan = max(gpu_fan, s["gpu_proc_floor_pct"])
+            manual = gpufans.manual_pct(s, temp, gpu_fan)
+            if manual is not None:
+                pcts, gpu_fan = [manual] * gpufans.FAN_COUNT, manual
             want_g = (desired, pcts)
             if want_g != (ctl.floor, gpu_pcts) and want_g != gpu_pending:
                 gpu_pending = want_g
@@ -813,6 +870,9 @@ def run_forever(ilo) -> None:
             asst.decide(None, None, now, {**s, "assist_enabled": False})
             a_pct, a_phase, a_why = None, ("off" if not s["assist_enabled"] else "no GPU fans"), ""
             ilo_want, ilo_main = desired, True
+        if tiers:
+            ilo_want = fan_cap.apply(ilo_want, phase, temp, s, now)
+        ilo_want = max(ilo_want, s["assist_floor_pct"])
         if ilo_want != ilo_applied and ilo_want != pending:
             pending = ilo_want
             writer.request(ilo_want, detect if ilo_main else None, ilo_main)
@@ -846,7 +906,8 @@ def run_forever(ilo) -> None:
                 history.append([round(now, 1),
                                 round(temp, 1) if temp is not None else None,
                                 ctl.floor, fans_avg,
-                                round(hot["target"], 1) if hot.get("target") is not None else None])
+                                round(hot["target"], 1) if hot.get("target") is not None else None,
+                                gpu_fan])
             state.update(
                 gpus=gpus, control_c=temp, control_card=hot.get("card"), control_source=hot.get("source"),
                 control_target_c=round(hot["target"], 1) if hot.get("target") is not None else None,
@@ -859,9 +920,9 @@ def run_forever(ilo) -> None:
                 baseline_pct=baseline, baseline_source=b_src,
                 phase=phase, countdown_sec=countdown, reason=reason,
                 loaded_cards=loaded, busy=busy, idle=idle, busy_why=busy_why, last_poll_ts=now,
-                tiers=tiers, assist_pct=a_pct, assist_phase=a_phase, assist_why=a_why,
+                tiers=tiers, ilo_want_pct=ilo_want, assist_pct=a_pct, assist_phase=a_phase, assist_why=a_why,
                 gpu_fan_pct=gpu_fan, gpu_fans=gfans.snapshot() if gfans.configured(s) else {},
-                gpu_fan_cards=per_card_state if tiers else [],
+                gpu_fan_cards=per_card_state if tiers else [], gpu_procs=len(procs),
                 gpu_fan_unfanned=unf_state,
                 last_error=None if temp is not None else state["last_error"],
             )

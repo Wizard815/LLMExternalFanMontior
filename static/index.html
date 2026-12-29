@@ -118,6 +118,20 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
 .drive.hot { border-color: var(--text-2); }
 .field input[type=text], .field select { font: inherit; width: 100%; min-width: 0; padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
 .field.wide { grid-template-columns: 1fr 150px; }
+.card.main { border-color: var(--accent); }
+#quick > div { display: flex; flex-wrap: wrap; gap: 8px 28px; }
+#quick .field { grid-template-columns: auto 100px; }
+#quick { display: block; margin-bottom: 10px; }
+.steps { list-style: none; margin: 0; padding: 0; }
+.steps li { display: grid; grid-template-columns: 22px 1fr auto; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--grid); }
+.steps li:first-child { border-top: 0; }
+.steps .n { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--border); display: grid; place-items: center; font-size: 12px; color: var(--text-2); }
+.steps li.on .n { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.steps li.bad .n { background: var(--crit); border-color: var(--crit); color: #fff; }
+.steps .what { min-width: 0; } .steps .what small { display: block; color: var(--muted); font-size: 12px; }
+.steps .state { font-size: 13px; color: var(--text-2); text-align: right; font-variant-numeric: tabular-nums; }
+.steps li.on .state { color: var(--text); font-weight: 600; }
+details.section > summary { margin: 8px 0; }
 .tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-2); }
 </style>
 </head>
@@ -134,45 +148,63 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
   </header>
 
   <div class="grid g3">
-    <div class="card">
-      <h2>Fan minimum (set on iLO)</h2>
-      <div class="big" id="floor">--<small>%</small></div>
-      <div class="sub" id="floorSub">&nbsp;</div>
+    <div class="card main">
+      <h2>Duct fans <span class="tag" id="ductTag">--</span></h2>
+      <div class="big" id="duct">--<small>%</small></div>
+      <div class="sub" id="ductSub">&nbsp;</div>
+      <div class="chips" id="ductFans" style="margin:10px 0 0"></div>
     </div>
     <div class="card">
-      <h2>Chassis fans (iLO reading)</h2>
-      <div id="fans" class="muted">Waiting for iLO…</div>
-      <div class="sub" id="iloSub"></div>
-    </div>
-    <div class="card">
-      <h2>Closest to target</h2>
+      <h2>Hottest GPU</h2>
       <div class="big" id="ctl">--<small>°F</small></div>
       <div class="sub" id="ctlSub">&nbsp;</div>
     </div>
+    <div class="card">
+      <h2>Chassis fans <span class="tag" id="chassisTag">iLO</span></h2>
+      <div class="big" id="floor">--<small>%</small></div>
+      <div class="sub" id="floorSub">&nbsp;</div>
+      <div id="fans" class="muted" style="margin-top:8px">Waiting for iLO…</div>
+      <div class="sub" id="iloSub"></div>
+    </div>
   </div>
   <div id="errBox" class="err"></div>
+  <div class="card section">
+    <h2>How it is cooling right now</h2>
+    <ol class="steps" id="steps"></ol>
+  </div>
 
   <div class="grid g2 section">
     <div class="card">
-      <h2>Control temperature, last 15 min</h2>
-      <div class="legend"><span style="--c:var(--s1)">Sensor closest to its target</span><span style="--c:var(--s2)">Its target</span></div>
+      <h2>GPU temperature, last 15 min</h2>
       <div class="chart-wrap"><svg id="tempChart" viewBox="0 0 520 170"></svg><div class="tip" id="tempTip"></div></div>
     </div>
     <div class="card">
       <h2>Fan speed, last 15 min</h2>
-      <div class="legend"><span style="--c:var(--s1)">Minimum set</span><span style="--c:var(--s2)">iLO actual (avg)</span></div>
+      <div class="legend"><span style="--c:var(--s1)" id="legendMain">Duct fans</span><span style="--c:var(--s2)">Chassis fans (iLO reading)</span></div>
       <div class="chart-wrap"><svg id="fanChart" viewBox="0 0 520 152"></svg><div class="tip" id="fanTip"></div></div>
     </div>
   </div>
 
+  <div class="card section" id="curveCard">
+    <h2 id="curveTitle">Duct fan curve</h2>
+    <div class="settings" id="quick"></div>
+    <div class="chips" id="presets" style="display:none"></div>
+    <div class="legend">
+      <span style="--c:var(--s1)">Curve (drag points)</span>
+      <span class="dash" style="--c:var(--s2)">Minimum while busy</span>
+      <span class="band" style="--c:var(--muted)">Lowest speed</span>
+      <span class="nomark">● Now</span><span class="nomark">○ Predicted</span>
+    </div>
+    <div class="chart-wrap"><svg id="curve" viewBox="0 0 720 280" style="touch-action:none"></svg><div class="tip" id="curveTip"></div></div>
+    <div class="curve-pts" id="curvePts"></div>
+    <div class="field" style="max-width:320px"><span>HBM counts as hotter by</span><span class="unit" data-u="°"><input type="number" step="any" id="memOffset"></span></div>
+    <p class="help">Drag the points. The line is fan speed against GPU temperature (the hottest of junction and HBM + offset, on either card). Speed goes up at once and comes down slowly.</p>
+    <div style="margin-top:8px"><button id="resetCurve">Reset curve</button></div>
+  </div>
+
   <div class="grid g2 section" id="gpus"></div>
 
-  <div class="grid g2 section">
-    <div class="card">
-      <h2>GPU fan control (iLO)</h2>
-      <div class="chips" id="presets"></div>
-      <p class="help">Fan minimum straight from the curve below, from the hottest junction or HBM + offset. Under the first point iLO runs the fans on its own.</p>
-    </div>
+  <div class="section">
     <div class="card">
       <h2>Models (Argos) <span class="tag" id="argosTag" style="text-transform:none;letter-spacing:0;margin-left:4px">off</span></h2>
       <div id="argosBody" class="muted">Off. Set the Argos address under Behaviour → Argos to let fan-bridge see models load, run and unload.</div>
@@ -180,22 +212,7 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
     </div>
   </div>
 
-  <div class="card section" id="curveCard" style="display:none">
-    <h2>GPU fan curve (iLO)</h2>
-    <div class="chips" id="presets"></div>
-    <div class="legend">
-      <span style="--c:var(--s1)">Curve (drag points)</span>
-      <span class="dash" style="--c:var(--s2)">Minimum while busy</span>
-      <span class="band" style="--c:var(--muted)">iLO on its own</span>
-      <span class="nomark">● Now</span><span class="nomark">○ Predicted</span>
-    </div>
-    <div class="chart-wrap"><svg id="curve" viewBox="0 0 720 280" style="touch-action:none"></svg><div class="tip" id="curveTip"></div></div>
-    <div class="curve-pts" id="curvePts"></div>
-    <div class="field" style="max-width:320px"><span>HBM counts as hotter by</span><span class="unit" data-u="°"><input type="number" step="any" id="memOffset"></span></div>
-    <p class="help">X axis is the control temperature: the hottest of junction and HBM + offset, across both GPUs. Below the first point iLO runs the fans on its own. The fan minimum only has an effect above what iLO is already doing (grey band), so control is taken only above it and handed back as soon as stepping down would drop into it. Coming down holds, steps down and hands back to iLO (Behaviour → Coming down). Presets store the curve too.</p>
-    <div style="margin-top:8px"><button id="resetCurve">Reset curve</button></div>
-  </div>
-
+  <details class="section" id="jbWrap"><summary>JBOD drive bays</summary>
   <h2 class="section" style="font-size:13px;color:var(--text-2);text-transform:uppercase;letter-spacing:.04em;margin:20px 0 8px">JBOD drive bays <span class="pill" id="jbPill" style="margin-left:6px;text-transform:none;letter-spacing:0"><span class="dot" id="jbDot"></span><span id="jbText">--</span></span></h2>
   <div class="grid g3">
     <div class="card">
@@ -230,9 +247,11 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
     <div style="margin-top:8px"><button id="jbReset">Reset curve</button></div>
   </div>
 
+  </details>
   <div class="card section">
-    <h2>Behaviour</h2>
+    <h2>Settings</h2>
     <div class="settings" id="settings"></div>
+    <details style="margin-top:14px"><summary>Advanced</summary><div class="settings" id="advanced" style="margin-top:10px"></div></details>
   </div>
 
   <div class="card section">
@@ -254,6 +273,7 @@ const fmt = (v, d = 0) => v == null ? '--' : Number(v).toFixed(d);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let S = null, ST = null, JB = null, hist = [], lastHistTs = 0, dragging = null;
 const DEFAULT_CURVE = [[60,15],[70,25],[78,35],[84,50],[90,70],[96,100]];
+const DUCT_CURVE = [[50,30],[60,45],[68,70],[74,85],[80,100],[95,100]];
 const T_MIN = 30, T_MAX = 110;
 // Everything from the server is Celsius; only what's shown (and typed) is converted.
 const isF = () => !S || S.temp_unit !== 'C';
@@ -292,34 +312,34 @@ async function saveSettings(partial, msg = 'Saved') {
 }
 
 // ---------- settings form ----------
-const TARGET_FIELDS = [
-  ['', '', [['target_c', 'Junction target', 'temp'], ['hbm_target_c', 'HBM target', 'temp'], ['deadband_c', 'Room before stepping down', 'dT']]],
+const QUICK = [
+  ['', '', [['gpu_fans_mode', 'Speed', 'select:auto,manual'], ['gpu_fans_manual_pct', 'Manual speed', '%'], ['gpu_fan2_mode', 'Backup fan', 'select:auto,on,off']]],
 ];
 const FIELDS = [
-  ['Going up', 'Over target, the minimum goes up this much per degree over, every few seconds; the first step starts from what the fans already run. Look-ahead acts on a fast climb before it crosses the target.', [
-    ['raise_pct_per_c', 'Per degree over', '%'], ['raise_every_sec', 'At most every', 's'], ['predict_sec', 'Look ahead', 's'],
-    ['busy_floor_pct', 'Minimum while busy (0 = off)', '%'], ['load_power_w', 'Busy: power ≥', 'W'], ['load_busy_pct', 'or GPU busy ≥', '%']]],
-  ['Coming down', 'Hold after the last time it was over target, then step. While busy steps come 3× slower; with nothing loaded, or no work and well under target, every few seconds. A speed that proved too low under bursty work is kept until the GPUs have had no work for "Remember". At or below what iLO runs on its own, control goes back to iLO.', [
-    ['hold_sec', 'Hold before stepping', 's'], ['step_down_pct', 'Step size', '%'], ['step_down_sec', 'Every', 's'], ['idle_step_down_sec', 'Every, when idle', 's'],
-    ['remember_sec', 'Remember', 's'], ['min_fan_pct', 'Idle minimum', '%'], ['ilo_baseline_pct', 'iLO on its own (0 = learn)', '%']]],
-  ['Fan tiers (GPU fans + iLO assist)', 'Needs GPU fans on an ESP32 (same firmware as the JBOD fans, 1.3.0+ for a fan per card) at “GPU fans ESP32”. Fan per card: which ESP32 fan channel (1-3) cools which card, as “0000:88:00.0=1, 0000:b1:00.0=2”; each then follows its own card’s curve. Empty: every GPU fan runs the hottest card’s speed. On: the curve drives the GPU fans, and iLO’s chassis fans are the assist. Assist mode: iLO steps in once a card is at “Start” and the GPU fans are at “GPU fan at”, from “Start at” to 100% at “Full”, and steps down once the card is under “Release” for the hold time. Own curve mode: iLO follows its own curve (°C:%, 6 points). If the ESP32 can’t be reached, iLO follows the curve again and the ESP32 runs its failsafe speed by itself.', [
-    ['assist_enabled', 'Enabled (tiers)', 'bool'], ['assist_mode', 'Mode', 'select:assist,curve'],
-    ['gpu_fans_host', 'GPU fans ESP32 (address or USB port)', 'text'], ['gpu_fans_cards', 'Fan per card (pci=ch)', 'text'], ['gpu_fans_fitted', 'Fans wired (channels, e.g. 1 or 1,2)', 'text'], ['gpu_fans_min_pct', 'GPU fans never below', '%'], ['gpu_fans_failsafe_pct', 'ESP32 failsafe', '%'],
-    ['assist_start_c', 'Start', 'temp'], ['assist_full_c', 'Full', 'temp'], ['assist_release_c', 'Release under', 'temp'],
-    ['assist_gpu_fan_pct', 'GPU fan at', '%'], ['assist_min_pct', 'Start at', '%'], ['system_thresholds', 'Own curve (°C:%)', 'curve']]],
+  ['Duct fans', 'The curve above drives fan 1. The backup fan comes on by temperature, or if fan 1 is flat out or stalled. No setting keeps it off on a hot card or a stalled fan.', [
+    ['gpu_fans_min_pct', 'Fan 1 never below', '%'], ['busy_floor_pct', 'While a model is working, at least', '%'], ['gpu_proc_floor_pct', 'While a program holds a GPU, at least', '%'], ['gpu_proc_boost_sec', 'A new program counts as working for', 's'],
+    ['gpu_fan2_on_c', 'Backup on', 'temp'], ['gpu_fan2_max_c', 'or with fan 1 flat out', 'temp'], ['gpu_fan2_off_c', 'Backup off under', 'temp'], ['gpu_fan2_off_sec', 'for this long', 's'], ['gpu_fans_hot_c', 'All full at', 'temp']]],
+  ['Chassis fans (iLO backup)', 'They step in when a card is at “Start” with the duct fans flat out, ramp to 100% at “Full”, and step down once the card is under “Release”. 0 leaves them at whatever iLO does itself; iLO only takes a minimum.', [
+    ['assist_enabled', 'Duct fans lead, chassis fans back them up', 'bool'], ['assist_floor_pct', 'Never below', '%'], ['assist_start_c', 'Start', 'temp'], ['assist_min_pct', 'Start at', '%'], ['assist_full_c', 'Full', 'temp'], ['assist_release_c', 'Release under', 'temp'], ['fan_cap_pct', 'Never ask above', '%'], ['fan_cap_release_c', 'Cap lifted at', 'temp']]],
   ['Heat ease', 'When the fans are already uncapped (with tiers: the GPU fans and the iLO assist both at 100%) and a card stays over “Strained” for the wait time (or at once at “Hard”), clocks are unpinned, then the top HBM state is dropped; back after the relax time cool.', [
     ['heat_enabled', 'Enabled', 'bool'], ['heat_junction_c', 'Strained: junction ≥', 'temp'], ['heat_memory_c', 'or HBM ≥', 'temp'],
     ['heat_hard_junction_c', 'Hard: junction ≥', 'temp'], ['heat_hard_memory_c', 'or HBM ≥', 'temp'], ['heat_after_sec', 'Wait', 's'],
     ['heat_relax_junction_c', 'Relax: junction <', 'temp'], ['heat_relax_memory_c', 'and HBM <', 'temp'], ['heat_relax_sec', 'Relax after', 's']]],
-  ['Fan cap', 'The highest minimum fan-bridge asks iLO for, whatever the curve says (100 = no cap). At or above “Lifted at” (control temperature), in an emergency or with the sensors lost, the cap is lifted. iLO can still run the fans higher on its own.', [
-    ['fan_cap_pct', 'Never ask above', '%'], ['fan_cap_release_c', 'Lifted at', 'temp']]],
-  ['Safety', 'This far over a target the fans go straight to 100 %. If the GPU sensors vanish, the failsafe minimum is set.', [
-    ['emergency_over_c', 'Emergency at target +', 'dT'], ['failsafe_fan_pct', 'Sensors lost →', '%'], ['failsafe_after_polls', 'After missed polls', ''], ['quantize_pct', 'Round up to', '%']]],
   ['Thermal guard (optional)', 'Last line behind the fans: at this junction temperature it restarts (or stops) the listed containers once per overheat, e.g. quartz, llaminar, maya. Needs the restart-only fan-bridge-docker-proxy; without it, it only logs what it would do.', [
     ['guard_enabled', 'Enabled', 'bool'], ['guard_limit_c', 'Trip at junction', 'temp'], ['guard_memory_c', 'or HBM at', 'temp'], ['guard_cooldown_sec', 'At most every', 's'],
     ['guard_action', 'Action', 'select:restart,stop'], ['guard_containers', 'Containers', 'text']]],
   ['Argos (optional)', 'Address of Argos (or llama-swap), e.g. http://argos:8080 on the same Docker network. Argos cards: which of Argos’s pool cards are these MI50s, as "0=card1, 1=card2" (Argos id = this server’s card) or "0,1"; empty = every card on this machine. Models: only used when Argos’s VRAM pool is off, a comma list of name fragments. A key with scheduler access "read" goes in the ARGOS_API_KEY env var.', [
     ['argos_url', 'Address', 'text'], ['argos_cards', 'Argos cards = MI50s', 'text'], ['argos_models', 'Models (no pool)', 'text'], ['argos_poll_sec', 'Check every', 's']]],
+];
+const ADVANCED = [
+  ['ESP32', '', [['gpu_fans_host', 'Address or USB port', 'text'], ['gpu_fans_fitted', 'Fans wired (e.g. 1 or 1,2)', 'text'], ['gpu_fans_cards', 'Fan per card (pci=ch)', 'text'], ['gpu_fans_failsafe_pct', 'Speed if the server goes quiet', '%']]],
+  ['How speed changes', 'Up at once; down after the hold, one step at a time.', [
+    ['predict_sec', 'Look ahead', 's'], ['max_step_pct', 'Look-ahead may add', '%'], ['hold_sec', 'Hold before stepping', 's'], ['step_down_pct', 'Step size', '%'], ['step_down_sec', 'Every', 's'], ['idle_step_down_sec', 'Every, when idle', 's'],
+    ['load_power_w', 'Busy: power ≥', 'W'], ['load_busy_pct', 'or GPU busy ≥', '%'], ['quantize_pct', 'Round up to', '%'], ['min_fan_pct', 'Lowest minimum sent', '%'], ['ilo_baseline_pct', 'iLO on its own (0 = learn)', '%']]],
+  ['Assist style', 'Assist: the chassis fans wait for the duct fans. Own curve: they follow their own curve all the time.', [
+    ['assist_mode', 'Mode', 'select:assist,curve'], ['assist_gpu_fan_pct', 'Duct fans count as flat out at', '%'], ['system_thresholds', 'Own curve (°C:%)', 'curve']]],
+  ['Safety', 'If the GPU sensors vanish, the failsafe minimum is set.', [
+    ['failsafe_fan_pct', 'Sensors lost →', '%'], ['failsafe_after_polls', 'After missed polls', ''], ['quantize_pct', 'Round up to', '%']]],
   ['GPU perf on demand', 'Locks clocks high while the GPUs are in use, back to auto after the idle time. Needs the writable sysfs mounts.', [
     ['perf_control', 'Enabled', 'bool'], ['perf_idle_sec', 'Idle before auto', 's'], ['perf_busy_pct', 'Active: busy ≥', '%'], ['perf_power_w', 'or power ≥', 'W']]],
   ['JBOD fans (ESP32)', 'ESP32 address: use its IP (containers usually can\'t resolve .local). Drives: comma list of Unraid names (disk3), devices (sdf) or serial fragments. Empty = auto. Source "unraid" reads disks.ini; "smartctl" needs a privileged container.', [
@@ -358,7 +378,7 @@ function buildFields(root, groups) {
     if (help) box.insertAdjacentHTML('beforeend', `<p class="help">${help}</p>`);
     root.appendChild(box);
   }
-  root.addEventListener('change', e => {
+  if (!root._bound) root.addEventListener('change', e => {
     const k = e.target.dataset.k; if (!k) return;
     const t = e.target.dataset.t, n = Number(e.target.value);
     const v = e.target.type === 'checkbox' ? e.target.checked : t === 'text' ? e.target.value
@@ -366,10 +386,11 @@ function buildFields(root, groups) {
       : t === 'dt' ? Math.round(n / (isF() ? 1.8 : 1) * 10) / 10 : t === 'temp' ? Math.round(fromU(n) * 10) / 10 : n;
     saveSettings({[k]: v});
   });
+  root._bound = true;
 }
-function buildSettings() { buildFields($('settings'), FIELDS); }
+function buildSettings() { buildFields($('quick'), QUICK); buildFields($('settings'), FIELDS); buildFields($('advanced'), ADVANCED); }
 function fillSettings() {
-  document.querySelectorAll('#settings [data-k], #targets [data-k]').forEach(el => {
+  document.querySelectorAll('#settings [data-k], #advanced [data-k], #quick [data-k]').forEach(el => {
     if (el === document.activeElement) return;
     const v = S[el.dataset.k];
     if (el.type === 'checkbox') el.checked = !!v;
@@ -418,9 +439,50 @@ const PHASES = {
 const cText = t => isF() ? String(t || '').replace(/(-?\d+(?:\.\d+)?) ?°C(\/s)?/g, (_, n, rate) =>
   rate ? `${dT(+n).toFixed(1)}°F/s` : `${tf(+n, n.includes('.') ? 1 : 0)}°F`) : String(t || '');
 function tempClass(v, warnAt, critAt) { return v == null ? '' : v >= critAt ? 'crit' : v >= warnAt ? 'warn' : ''; }
+function chip(text, on, bad) { return `<span class="tag" style="${bad ? 'border-color:var(--crit);color:var(--crit)' : on ? 'border-color:var(--accent);color:var(--text)' : ''}">${esc(text)}</span>`; }
+function renderDuct(st) {
+  const g = st.gpu_fans || {}, e = g.esp || {}, rpm = (e.rpm || [])[0], set = !!(S.gpu_fans_host || '').trim();
+  const lost = set && S.assist_enabled && !st.tiers;
+  const tag = !set ? 'not set up' : !S.assist_enabled ? 'off' : lost ? 'not answering' : S.gpu_fans_mode === 'manual' ? 'manual' : 'auto';
+  $('ductTag').textContent = tag;
+  $('duct').innerHTML = `${st.tiers ? fmt(st.gpu_fan_pct) : '--'}<small>%</small>`;
+  $('ductSub').textContent = !set ? 'No ESP32 set up (Settings → Advanced). The chassis fans follow the curve.'
+    : !S.assist_enabled ? 'Turned off under Settings. The chassis fans follow the curve.'
+    : lost ? `${g.error || 'No answer from the ESP32'}. It runs the fans full by itself; the chassis fans follow the curve.`
+    : (e.mode && e.mode !== 'server' ? `Controller says ${e.mode}. ` : '') + cText(st.reason || '');
+  const chips = [];
+  if (st.tiers && rpm != null) chips.push(chip(`Fan 1: ${rpm} rpm`, rpm > 300, (e.stalled || [])[0]));
+  if (st.tiers && e.fan2 !== undefined) chips.push(chip(`Backup fan: ${e.fan2 ? 'ON' : 'off'}`, e.fan2));
+  if (e.fw && set) chips.push(chip(e.fw));
+  $('ductFans').innerHTML = chips.join('');
+  const want = st.tiers ? st.ilo_want_pct : st.floor_pct;
+  $('chassisTag').textContent = st.tiers ? 'backup' : 'main cooler';
+  $('floor').innerHTML = `${fmt(want)}<small>%</small>`;
+  $('floorSub').textContent = st.tiers ? (want > 0 ? `minimum asked of iLO${st.assist_why ? ': ' + cText(st.assist_why) : ''}` : 'Standing by: iLO runs them as it likes.')
+    : st.phase === 'ilo' ? 'Not needed: iLO runs the fans.' : 'minimum asked of iLO';
+  $('legendMain').textContent = st.tiers ? 'Duct fans' : 'Minimum set';
+}
+function renderSteps(st) {
+  const e = ((st.gpu_fans || {}).esp) || {}, stalled = (e.stalled || [])[0];
+  const heat = Object.values(st.heat || {}).filter(h => h.level).map(h => h.name);
+  const rows = [
+    ['Duct fan 1', `Follows the curve, from ${S.gpu_fans_min_pct}% up.`, stalled ? 'STALLED' : st.tiers ? `${fmt(st.gpu_fan_pct)}%` : 'not in use', st.tiers, stalled],
+    ['Backup duct fan', S.gpu_fan2_mode !== 'auto' ? `Set to ${S.gpu_fan2_mode}.` : `On at ${tu(S.gpu_fan2_on_c)}, or ${tu(S.gpu_fan2_max_c)} with fan 1 flat out.`,
+      !st.tiers ? 'not in use' : e.fan2 === undefined ? '--' : e.fan2 ? 'on' : 'standing by', st.tiers && e.fan2],
+    ['Chassis fans (iLO)', st.tiers ? `Help from ${tu(S.assist_start_c)} with the duct fans flat out; full at ${tu(S.assist_full_c)}.` : 'Following the curve themselves.',
+      !st.tiers ? 'leading' : st.assist_pct ? `helping ${st.assist_pct}%` : 'standing by', !st.tiers || st.assist_pct > 0],
+    ['Slow the cards', `Lowers clocks from ${tu(S.heat_junction_c)} junction or ${tu(S.heat_memory_c)} HBM.`,
+      !S.heat_enabled ? 'off' : heat.length ? heat.join(', ') : 'standing by', heat.length > 0],
+    ['Restart the engines', `Last resort at ${tu(S.guard_limit_c)}.`, !S.guard_enabled ? 'off' : 'standing by', false],
+  ];
+  $('steps').innerHTML = rows.map(([name, how, state, on, bad], i) =>
+    `<li class="${bad ? 'bad' : on ? 'on' : ''}"><span class="n">${i + 1}</span><span class="what">${esc(name)}<small>${esc(how)}</small></span><span class="state">${esc(state)}</span></li>`).join('');
+}
 function renderStatus() {
   const st = ST;
   let [label, cls] = PHASES[st.phase] || [st.phase, ''];
+  if (st.tiers && st.phase === 'ilo') label = 'Cool: duct fans at minimum';
+  else if (st.tiers && st.phase === 'raise') label = 'Speeding up';
   if (st.phase === 'hold' || (st.phase === 'raise' && st.countdown_sec)) label += ` · ${st.countdown_sec}s`;
   if (st.phase === 'ramp' && st.countdown_sec) label += ` · next step ${st.countdown_sec}s`;
   if (st.dry_run) label += ' (dry run, no iLO)';
@@ -428,9 +490,8 @@ function renderStatus() {
   const age = st.last_poll_ts ? Date.now() / 1000 - st.last_poll_ts : null;
   $('ago').textContent = age == null ? '' : age > 10 ? `last poll ${Math.round(age)}s ago` : '';
 
-  $('floor').innerHTML = `${fmt(st.floor_pct)}<small>%</small>` + (st.pending_pct != null ? `<small> → ${st.pending_pct}%</small>` : '');
-  const base = st.baseline_pct != null ? ` · iLO alone ~${st.baseline_pct}% (${st.baseline_source})` : ' · learning iLO baseline…';
-  $('floorSub').textContent = (st.phase === 'ilo' ? 'Not needed: iLO runs the fans' : st.phase === 'failsafe' ? 'Sensors lost' : 'fan-bridge in control') + base;
+  renderDuct(st);
+  $('latPill').style.display = st.tiers ? 'none' : '';
   const L = st.latency;
   $('latPill').textContent = L ? `Response ${L.detect_to_applied_ms != null ? (L.detect_to_applied_ms / 1000).toFixed(2) + ' s' : '--'} · iLO write ${(L.patch_ms / 1000).toFixed(2)} s` : 'Response: no takeover yet';
 
@@ -442,6 +503,7 @@ function renderStatus() {
   $('floorSub').title = cText(st.reason || '');
 
   const ilo = st.ilo || {};
+  renderSteps(st);
   if (ilo.fans && ilo.fans.length) {
     $('fans').className = '';
     $('fans').innerHTML = ilo.fans.map(f => `<div class="fanrow"><span>${esc(f.name)}</span><div class="bar"><i style="width:${clamp(f.pct || 0, 0, 100)}%;background:var(--s2)"></i></div><span class="v">${fmt(f.pct)}%</span></div>`).join('');
@@ -472,17 +534,13 @@ function renderStatus() {
   $('log').textContent = cText((st.recent_log || []).slice().reverse().join('\n'));
   const perf = st.perf_mode ? `GPU perf: ${st.perf_mode}` + (st.perf_mode === 'high' && S.perf_control ? ` (${st.perf_idle_remaining_sec}s to auto)` : '') : '';
   const m = st.mclk || {};
-  const asst = st.assist_phase && st.assist_phase !== 'off'
-    ? (st.tiers ? ((st.gpu_fan_cards || []).length
-        ? 'GPU fans: ' + st.gpu_fan_cards.map(c => `fan ${c.ch} ${c.card || c.pci} ${c.pct}%${c.temp != null ? ' at ' + tf(c.temp) + U() : ''}`).join(', ') + (st.gpu_fan_unfanned ? `, ${st.gpu_fan_unfanned.card || 'a card'} has no fan (iLO cools it)` : '')
-        : `GPU fans ${fmt(st.gpu_fan_pct)}%`) + ` · iLO assist: ${st.assist_pct ? st.assist_pct + '% (' + st.assist_phase + ')' : 'off'}${st.assist_why ? ', ' + cText(st.assist_why) : ''}`
-       : `Fan tiers waiting: ${(st.gpu_fans || {}).error ? 'GPU fans ESP32 unreachable (' + (st.gpu_fans || {}).error + ')' : 'set the GPU fans ESP32'}; iLO follows the curve`) : '';
   const heatTxt = Object.entries(st.heat || {}).filter(([, h]) => h.level).map(([p, h]) => `${p} ${h.name}`).join(', ');
-  $('mclk').textContent = [asst, heatTxt ? 'Heat ease: ' + heatTxt : '', perf, `MCLK step: ${m.target ? m.target + ' MHz, ' : 'off, '}${m.status || ''}`].filter(Boolean).join(' · ');
+  $('mclk').textContent = [heatTxt ? 'Heat ease: ' + heatTxt : '', perf, `MCLK step: ${m.target ? m.target + ' MHz, ' : 'off, '}${m.status || ''}`].filter(Boolean).join(' · ');
 }
 
 function renderMode() {
-  $('curveCard').style.display = '';
+  $('curveTitle').textContent = ST && ST.tiers ? 'Duct fan curve' : 'Fan curve';
+  if (!$('jbWrap')._seen) { $('jbWrap')._seen = true; $('jbWrap').open = !!S.jbod_enabled; }
   if (document.activeElement !== $('memOffset')) { $('memOffset').value = Math.round(dT(S.mem_offset_c || 0) * 10) / 10; $('memOffset').parentNode.dataset.u = U(); }
 }
 function renderArgos(a) {
@@ -640,9 +698,9 @@ function renderCharts() {
   const temps = hist.flatMap(h => [toU(h[1]), toU(h[4])]).filter(v => v != null), st = isF() ? 20 : 10;
   const lo = Math.floor((Math.min(...temps, toU(50)) - st / 2) / st) * st, hi = Math.ceil((Math.max(...temps, toU(80)) + st / 2) / st) * st;
   const ticks = []; for (let v = lo; v <= hi; v += (hi - lo > 4 * st ? 2 * st : st)) ticks.push(v);
-  timeChart($('tempChart'), $('tempTip'), 520, 170, [{i: 1, name: 'Hottest vs target', color: 'var(--s1)', f: toU}, {i: 4, name: 'Its target', color: 'var(--s2)', f: toU}], lo, hi, '°', ticks);
+  timeChart($('tempChart'), $('tempTip'), 520, 170, [{i: 1, name: 'Hottest GPU', color: 'var(--s1)', f: toU}], lo, hi, '°', ticks);
   timeChart($('fanChart'), $('fanTip'), 520, 152,
-    [{i: 2, name: 'Minimum set', color: 'var(--s1)'}, {i: 3, name: 'iLO actual', color: 'var(--s2)'}], 0, 100, '%', [0, 25, 50, 75, 100]);
+    [ST && ST.tiers ? {i: 5, name: 'Duct fans', color: 'var(--s1)'} : {i: 2, name: 'Minimum set', color: 'var(--s1)'}, {i: 3, name: 'Chassis fans', color: 'var(--s2)'}], 0, 100, '%', [0, 25, 50, 75, 100]);
 }
 
 // ---------- curve editor ----------
@@ -667,7 +725,7 @@ function renderCurve() {
   }
   if (ST && ST.baseline_pct) {
     el('rect', {x: cpL, y: cy(ST.baseline_pct), width: cpwOf(), height: cy(0) - cy(ST.baseline_pct), fill: 'var(--muted)', opacity: 0.14}, svg);
-    el('text', {x: cpL + 6, y: cy(ST.baseline_pct) - 5}, svg).textContent = `iLO on its own ~${ST.baseline_pct}%`;
+    el('text', {x: cpL + 6, y: cy(ST.baseline_pct) - 5}, svg).textContent = ST.tiers ? `never below ${ST.baseline_pct}%` : `iLO on its own ~${ST.baseline_pct}%`;
   }
   const d = `M${cpL},${cy(0)}L${cx(c[0][0])},${cy(0)}` + c.map(([t, p]) => `L${cx(t)},${cy(p)}`).join('') + `L${CW - cpR},${cy(c[c.length - 1][1])}`;
   el('path', {d, fill: 'none', stroke: 'var(--s1)', 'stroke-width': 2.5, 'stroke-linejoin': 'round'}, svg);
@@ -722,7 +780,7 @@ $('curve').addEventListener('pointermove', e => {
 const endDrag = () => { if (dragging === null) return; dragging = null; renderCurve(); saveSettings({thresholds: S.thresholds}, 'Curve saved'); };
 $('curve').addEventListener('pointerup', endDrag);
 $('curve').addEventListener('pointercancel', endDrag);
-$('resetCurve').addEventListener('click', () => saveSettings({thresholds: DEFAULT_CURVE}, 'Curve reset'));
+$('resetCurve').addEventListener('click', () => saveSettings({thresholds: ST && ST.tiers ? DUCT_CURVE : DEFAULT_CURVE}, 'Curve reset'));
 $('memOffset').addEventListener('change', e => saveSettings({mem_offset_c: e.target.value === '' ? 0 : Math.round(Number(e.target.value) / (isF() ? 1.8 : 1) * 10) / 10}));
 $('unitBtn').addEventListener('click', () => saveSettings({temp_unit: isF() ? 'C' : 'F'}, isF() ? 'Showing °C' : 'Showing °F'));
 $('pauseBtn').addEventListener('click', () => saveSettings({paused: !S.paused}, S.paused ? 'Resumed' : 'Paused'));
