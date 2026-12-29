@@ -57,6 +57,7 @@ import ilo_fan
 import jbod
 import mclk
 import models
+import nvcool
 import perf
 
 _lock = threading.Lock()
@@ -614,6 +615,9 @@ def run_forever(ilo) -> None:
     gfans = gpufans.GpuFans()
     threading.Thread(target=_supervise, args=(gfans.run,), daemon=True, name="gpu-fans").start()
     asst = assist.Assist()
+    nv_reader, nv_cool = nvcool.Reader(), nvcool.Cooler()
+    threading.Thread(target=_supervise, args=(nv_reader.run, lambda: config.load()["nv_enabled"]),
+                     daemon=True, name="nvidia-smi").start()
     ilo_applied = None          # what iLO last accepted (curve floor, or the assist's with tiers on)
     gpu_pending = None          # (floor, pcts) asked of the GPU fans, not yet answered
     gpu_pcts = None             # per-channel speeds the GPU fans' ESP32 last accepted
@@ -740,7 +744,7 @@ def run_forever(ilo) -> None:
         fan_pcts = [f["pct"] for f in ilo_st.get("fans", []) if f.get("pct") is not None]
         fans_avg = round(sum(fan_pcts) / len(fan_pcts)) if fan_pcts else None
         # Any reading clearly above our minimum is iLO's own choice, so it counts too.
-        if (pending is None and fan_pcts and ilo_st.get("ts")
+        if (pending is None and fan_pcts and ilo_st.get("ts") and not nv_cool.pct
                 and ilo_st["ts"] - last_change_ts > BASELINE_SETTLE_SEC
                 and ((ctl.floor or 0) <= s["min_fan_pct"] or min(fan_pcts) > (ctl.floor or 0) + 2)):
             learned_baseline = min(fan_pcts)
@@ -873,6 +877,13 @@ def run_forever(ilo) -> None:
         if tiers:
             ilo_want = fan_cap.apply(ilo_want, phase, temp, s, now)
         ilo_want = max(ilo_want, s["assist_floor_pct"])
+        # NVIDIA cards share the one iLO minimum: the higher of the two wins.
+        nv_cards = nv_reader.cards(now) if s["nv_enabled"] else []
+        nv_pct = nv_cool.decide(nv_cards, ilo_want, now, s)
+        if nv_pct > ilo_want:
+            if ilo_main:
+                ctl.commit(desired)   # the curve's own answer stands; this only adds to it
+            ilo_want, ilo_main, a_why = nv_pct, False, nv_cool.why
         if ilo_want != ilo_applied and ilo_want != pending:
             pending = ilo_want
             writer.request(ilo_want, detect if ilo_main else None, ilo_main)
@@ -895,6 +906,7 @@ def run_forever(ilo) -> None:
                         "control_c": round(temp, 1) if temp is not None else None,
                         "floor": ctl.floor, "pending": pending, "want": desired, "phase": phase,
                         "cap_lifted": fan_cap.hot_ts is not None, "ilo": ilo_fans,
+                        "nv": nv_cards, "nv_pct": nv_pct,
                         "tiers": tiers, "gpu_fan": gpu_fan, "assist": a_pct, "assist_phase": a_phase,
                         "reason": reason}, argos, s["evidence_sec"])
             except Exception as e:
@@ -924,6 +936,8 @@ def run_forever(ilo) -> None:
                 gpu_fan_pct=gpu_fan, gpu_fans=gfans.snapshot() if gfans.configured(s) else {},
                 gpu_fan_cards=per_card_state if tiers else [], gpu_procs=len(procs),
                 gpu_fan_unfanned=unf_state,
+                nv={"cards": nv_cards, "pct": nv_pct, "why": nv_cool.why if nv_pct else "",
+                    "error": nv_reader.error if s["nv_enabled"] else ""},
                 last_error=None if temp is not None else state["last_error"],
             )
         time.sleep(s["poll_sec"])

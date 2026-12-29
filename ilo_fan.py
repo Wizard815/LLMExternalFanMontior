@@ -6,6 +6,7 @@ Redfish fan-minimum controller.
 import glob
 import json
 import os
+import time
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -49,6 +50,26 @@ def _top_mclk(dev: str):
         return int(last.split(":")[1].strip().split("Mhz")[0])
     except (OSError, IndexError, ValueError):
         return None
+
+
+# Clock reads (freq2_input, pp_dpm_mclk) each send the SMU a GetDpmClockFreq
+# message (0x2d). At 10 Hz per card the SMU now and then misses one and the
+# driver logs "Failed to send message 0x2d" after a 1 s stall under pm.mutex.
+# Nothing needs clocks that often (they are shown and logged every 2 s), so
+# they are cached; temps, power and busy stay at the full poll rate.
+CLOCK_TTL_SEC = 2.0
+_clock_cache = {}   # dev -> (time, mclk_mhz, mclk_top_mhz)
+
+
+def _clocks(dev: str, hw: str):
+    now = time.monotonic()
+    hit = _clock_cache.get(dev)
+    if hit and now - hit[0] < CLOCK_TTL_SEC:
+        return hit[1], hit[2]
+    cur = _read_num(os.path.join(hw, "freq2_input"))
+    val = (now, cur / 1e6 if cur is not None else None, _top_mclk(dev))
+    _clock_cache[dev] = val
+    return val[1], val[2]
 
 
 def get_gpu_sensors_sysfs() -> list:
@@ -95,6 +116,7 @@ def get_gpu_sensors_sysfs() -> list:
         if power is None:
             power = _read_num(os.path.join(hw, "power1_input"))
         busy = _read_num(os.path.join(dev, "gpu_busy_percent"))
+        mclk_mhz, mclk_top_mhz = _clocks(dev, hw)
         results.append({
             "card": os.path.basename(card),
             "pci": os.path.basename(os.path.realpath(dev)),
@@ -107,8 +129,8 @@ def get_gpu_sensors_sysfs() -> list:
             "memory_crit_c": crits.get("mem"),
             "power_w": power / 1e6 if power is not None else None,
             "busy_pct": busy,
-            "mclk_mhz": (lambda v: v / 1e6 if v is not None else None)(_read_num(os.path.join(hw, "freq2_input"))),
-            "mclk_top_mhz": _top_mclk(dev),
+            "mclk_mhz": mclk_mhz,
+            "mclk_top_mhz": mclk_top_mhz,
         })
     return results
 
