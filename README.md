@@ -473,3 +473,17 @@ it for free, including at work. You can't sell it or offer it as a competing
 product or hosted service without permission: open an issue titled
 "License request" to ask. [docs/LICENSING.md](docs/LICENSING.md) explains it
 in plain English. Versions published before the switch stay under MIT.
+
+## An NVIDIA card on the chassis fans (Tesla P4)
+
+A card with no fan of its own makes iLO pulse the chassis fans as it heats up.
+Run one fan-bridge for both: iLO takes only one minimum, so two bridges would
+overwrite each other. The higher of the MI50 side and the NVIDIA side wins.
+
+1. Give the container the card: `runtime: nvidia`, `NVIDIA_VISIBLE_DEVICES=all`
+   and `NVIDIA_DRIVER_CAPABILITIES=utility` (see `docker-compose.yml`).
+2. Rebuild, then turn on "NVIDIA card on the chassis fans" in Settings.
+
+While the card works, the chassis minimum rises to 45 %, holds two minutes,
+then steps down. Hotter than 75 °C it climbs toward 100 %. If nvidia-smi stops
+answering, fan-bridge asks nothing for the card and iLO cools it as before.

@@ -14,6 +14,11 @@ services:
       start_period: 20s
 
     # GPU sensors are read from /sys/class/drm (read-only is enough).
+    # An NVIDIA card with no fan of its own (Tesla P4) cooled by the chassis fans:
+    # uncomment these and the NVIDIA_ lines below (needs the NVIDIA Container
+    # Toolkit; on Unraid, the Nvidia Driver plugin), then turn it on in Settings.
+    # runtime: nvidia
+
     devices:
       - /dev/kfd
       - /dev/dri
@@ -34,6 +39,8 @@ services:
 
     environment:
       - ILO_HOST=CHANGE_ME              # your iLO IP or hostname (required)
+      # - NVIDIA_VISIBLE_DEVICES=all
+      # - NVIDIA_DRIVER_CAPABILITIES=utility
       - ILO_VERIFY_SSL=false            # iLO's self-signed cert; true if you've installed a real one
       - ILO_SECRETS_PATH=/run/secrets/ilo_creds.json
       - SETTINGS_PATH=/data/settings.json

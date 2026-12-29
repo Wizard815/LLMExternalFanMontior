@@ -16,6 +16,7 @@ import threading
 
 import assist
 import gpufans
+import nvcool
 
 SETTINGS_PATH = os.environ.get("SETTINGS_PATH", "/data/settings.json")
 
@@ -214,11 +215,13 @@ DEFAULTS = {
 
 DEFAULTS.update(assist.DEFAULTS)    # fan tiers (assist.py)
 DEFAULTS.update(gpufans.DEFAULTS)   # GPU fans on an ESP32 (gpufans.py)
+DEFAULTS.update(nvcool.DEFAULTS)    # NVIDIA cards cooled by the chassis fans (nvcool.py)
 
 # key -> (type, min, max). None bounds = unbounded.
 SCHEMA = {
     **assist.SCHEMA,
     **gpufans.SCHEMA,
+    **nvcool.SCHEMA,
     "mem_offset_c": (float, 0, 40),
     "target_c": (float, 60, 95),
     "hbm_target_c": (float, 60, 92),
@@ -393,6 +396,7 @@ def _fix_order(d: dict) -> dict:
     if d["assist_release_c"] >= d["assist_start_c"]:
         d["assist_release_c"] = d["assist_start_c"] - 1
     gpufans.fix_order(d)
+    d["nv_full_c"] = max(d["nv_full_c"], d["nv_start_c"] + 1)
     return d
 
 

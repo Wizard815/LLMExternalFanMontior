@@ -168,6 +168,11 @@ details.section > summary { margin: 8px 0; }
     </div>
   </div>
   <div id="errBox" class="err"></div>
+  <div class="card section" id="nvCard" style="display:none">
+    <h2>NVIDIA card <span class="tag" id="nvTag">--</span></h2>
+    <div id="nvRows"></div>
+    <div class="sub" id="nvSub"></div>
+  </div>
   <div class="card section">
     <h2>How it is cooling right now</h2>
     <ol class="steps" id="steps"></ol>
@@ -321,6 +326,8 @@ const FIELDS = [
     ['gpu_fan2_on_c', 'Backup on', 'temp'], ['gpu_fan2_max_c', 'or with fan 1 flat out', 'temp'], ['gpu_fan2_off_c', 'Backup off under', 'temp'], ['gpu_fan2_off_sec', 'for this long', 's'], ['gpu_fans_hot_c', 'All full at', 'temp']]],
   ['Chassis fans (iLO backup)', 'They step in when a card is at “Start” with the duct fans flat out, ramp to 100% at “Full”, and step down once the card is under “Release”. 0 leaves them at whatever iLO does itself; iLO only takes a minimum.', [
     ['assist_enabled', 'Duct fans lead, chassis fans back them up', 'bool'], ['assist_floor_pct', 'Never below', '%'], ['assist_start_c', 'Start', 'temp'], ['assist_min_pct', 'Start at', '%'], ['assist_full_c', 'Full', 'temp'], ['assist_release_c', 'Release under', 'temp'], ['fan_cap_pct', 'Never ask above', '%'], ['fan_cap_release_c', 'Cap lifted at', 'temp']]],
+  ['NVIDIA card on the chassis fans', 'For a card with no fan of its own (Tesla P4). While it works, the chassis minimum rises to “While working”, holds, then steps down. Hotter than “Ramp from”, it climbs to 100% at “Full”. The higher of this and the MI50 side wins. Needs runtime: nvidia on the container.', [
+    ['nv_enabled', 'Enabled', 'bool'], ['nv_working_pct', 'While working', '%'], ['nv_util_pct', 'Working: busy ≥', '%'], ['nv_power_w', 'or heating up at ≥', 'W'], ['nv_start_c', 'Ramp from', 'temp'], ['nv_full_c', 'Full', 'temp'], ['nv_up_step_pct', 'Up per second', '%'], ['nv_hold_sec', 'Hold after work', 's'], ['nv_step_down_pct', 'Then down', '%'], ['nv_step_down_sec', 'Every', 's']]],
   ['Heat ease', 'When the fans are already uncapped (with tiers: the GPU fans and the iLO assist both at 100%) and a card stays over “Strained” for the wait time (or at once at “Hard”), clocks are unpinned, then the top HBM state is dropped; back after the relax time cool.', [
     ['heat_enabled', 'Enabled', 'bool'], ['heat_junction_c', 'Strained: junction ≥', 'temp'], ['heat_memory_c', 'or HBM ≥', 'temp'],
     ['heat_hard_junction_c', 'Hard: junction ≥', 'temp'], ['heat_hard_memory_c', 'or HBM ≥', 'temp'], ['heat_after_sec', 'Wait', 's'],
@@ -478,6 +485,13 @@ function renderSteps(st) {
   $('steps').innerHTML = rows.map(([name, how, state, on, bad], i) =>
     `<li class="${bad ? 'bad' : on ? 'on' : ''}"><span class="n">${i + 1}</span><span class="what">${esc(name)}<small>${esc(how)}</small></span><span class="state">${esc(state)}</span></li>`).join('');
 }
+function renderNv(nv) {
+  $('nvCard').style.display = S.nv_enabled ? '' : 'none';
+  if (!S.nv_enabled) return;
+  $('nvTag').textContent = nv.pct ? `asking ${nv.pct}%` : nv.error ? 'not reading' : 'standing by';
+  $('nvRows').innerHTML = (nv.cards || []).map(c => `<div class="row"><span class="k">${esc(c.name)}</span><span>${tf(c.temp_c, 0)} ${U()} · ${fmt(c.power_w)} W · ${fmt(c.busy_pct)}% busy</span></div>`).join('');
+  $('nvSub').textContent = nv.error || cText(nv.why || '') || 'Cool: the MI50 side sets the chassis fans.';
+}
 function renderStatus() {
   const st = ST;
   let [label, cls] = PHASES[st.phase] || [st.phase, ''];
@@ -504,6 +518,7 @@ function renderStatus() {
 
   const ilo = st.ilo || {};
   renderSteps(st);
+  renderNv(st.nv || {});
   if (ilo.fans && ilo.fans.length) {
     $('fans').className = '';
     $('fans').innerHTML = ilo.fans.map(f => `<div class="fanrow"><span>${esc(f.name)}</span><div class="bar"><i style="width:${clamp(f.pct || 0, 0, 100)}%;background:var(--s2)"></i></div><span class="v">${fmt(f.pct)}%</span></div>`).join('');
