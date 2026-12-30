@@ -257,6 +257,24 @@ class ProcWatch:
         return now < self.until
 
 
+class LostCards:
+    """A card that was readable and now is not: it may be hung and still hot,
+    and the other card's temperature says nothing about it."""
+
+    def __init__(self):
+        self.seen = {}            # pci (or card name) -> [card name, polls missed]
+
+    def update(self, gpus: list, s: dict) -> list:
+        """-> names of the cards missed for failsafe_after_polls polls or more."""
+        here = {g.get("pci") or g.get("card"): g.get("card") for g in gpus}
+        for key, name in here.items():
+            self.seen[key] = [name, 0]
+        for key, v in self.seen.items():
+            if key not in here:
+                v[1] += 1
+        return [name for name, missed in self.seen.values() if missed >= s["failsafe_after_polls"]]
+
+
 def activity(loaded: list, argos: dict) -> tuple:
     """(busy, idle, why). Argos facts are {} when it is off, stale or unreachable."""
     why = []
@@ -623,6 +641,7 @@ def run_forever(ilo) -> None:
     gpu_pcts = None             # per-channel speeds the GPU fans' ESP32 last accepted
     per_card = PerCardFans()
     procs_watch = ProcWatch()
+    lost_cards, was_lost = LostCards(), []
     per_card_state = []
     was_tiers = False
     no_temps = 0
@@ -730,6 +749,12 @@ def run_forever(ilo) -> None:
             continue
 
         gpus = ilo_fan.get_gpu_sensors()
+        lost = lost_cards.update(gpus, s)
+        if lost != was_lost:
+            _log(f"No readings from {', '.join(lost)}: fans at least {s['failsafe_fan_pct']}%." if lost
+                 else "All cards are readable again.")
+            was_lost = lost
+            trend = Trend()       # the hottest card changed: that jump is not heating
         curve_mode = True   # the only mode; the targets controller is kept for its step-down helpers
         hot = curve_temp(gpus, s["mem_offset_c"]) if curve_mode else hottest(gpus, s)
         temp = hot.get("temp")
@@ -834,6 +859,12 @@ def run_forever(ilo) -> None:
                     busy=busy, idle=idle, baseline=baseline, fans_now=fans_avg)
                 reason = _reason(hot, predicted_over, rate, phase, busy_why)
 
+        if lost and temp is not None:
+            desired = max(desired or 0, s["failsafe_fan_pct"], ctl.floor or 0)
+            ctl.hot_ts, ctl.last_step_ts = now, None
+            phase, countdown, target = "failsafe", 0, desired
+            reason = f"no readings from {', '.join(lost)}"
+
         # The fan cap is a noise limit for the chassis fans: it never holds the duct fans back.
         capped = desired if tiers else fan_cap.apply(desired, phase, temp, s, now)
         if capped != desired:
@@ -841,7 +872,8 @@ def run_forever(ilo) -> None:
             reason = f"{reason}; capped at {capped}%"
         detect = ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None
         unf_pct, unf_state = None, None
-        gfans.heat(temp)
+        duct_temp = None if lost else temp
+        gfans.heat(duct_temp)
         if tiers:
             cmap = gpufans.fitted_map(s)
             if cmap:
@@ -856,13 +888,13 @@ def run_forever(ilo) -> None:
             if procs:          # something holds a GPU: keep the duct fans a step up
                 pcts = [max(p, s["gpu_proc_floor_pct"]) for p in pcts]
                 gpu_fan = max(gpu_fan, s["gpu_proc_floor_pct"])
-            manual = gpufans.manual_pct(s, temp, gpu_fan)
+            manual = gpufans.manual_pct(s, duct_temp, gpu_fan)
             if manual is not None:
                 pcts, gpu_fan = [manual] * gpufans.FAN_COUNT, manual
             want_g = (desired, pcts)
             if want_g != (ctl.floor, gpu_pcts) and want_g != gpu_pending:
                 gpu_pending = want_g
-                gfans.request(desired, detect, temp, pcts)
+                gfans.request(desired, detect, duct_temp, pcts)
             a_pct, a_phase, a_why = asst.decide(temp, gpu_fan, now, s, failsafe=phase == "failsafe")
             ilo_want, ilo_main = max(a_pct, s["min_fan_pct"]), False
             # A card with no fan of its own (only one fan wired so far): iLO follows its curve.
@@ -942,7 +974,8 @@ def run_forever(ilo) -> None:
                 gpu_fan_unfanned=unf_state,
                 nv={"cards": nv_cards, "pct": nv_pct, "why": nv_cool.why if nv_pct else "",
                     "error": nv_reader.error if s["nv_enabled"] else ""},
-                last_error=None if temp is not None else state["last_error"],
+                last_error=(f"No readings from {', '.join(lost)}." if lost
+                            else None if temp is not None else state["last_error"]),
             )
         time.sleep(s["poll_sec"])
 

@@ -74,7 +74,9 @@ driven from the drive temperatures, in a 3D-printed hinged hanger. See
   MI50's power cap and top core clock on the writable sysfs mounts, for
   Argos's Profiles -> Power. See [Power cap API](#power-cap-api).
 - **Safety:** threads restart themselves after a crash; if GPU sensors vanish
-  for `failsafe_after_polls` polls it sets `failsafe_fan_pct`; on start it
+  for `failsafe_after_polls` polls it sets `failsafe_fan_pct`, also when only one
+  card stops reporting (until it reports again, or fan-bridge restarts if you
+  took the card out); on start it
   reads the minimum iLO already has and holds/steps it down normally; settings
   are validated and written atomically; the Docker healthcheck fails if the
   loop stops polling. Without iLO credentials it runs in dry-run mode.

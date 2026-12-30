@@ -322,3 +322,13 @@ def test_a_new_gpu_program_counts_as_busy_for_a_while():
     assert watch.update({"10", "12"}, 101, s)
     assert watch.update({"10", "12"}, 130, s)
     assert not watch.update({"10", "12"}, 132, s)
+
+
+def test_a_card_that_stops_reporting_is_missed_after_the_failsafe_polls():
+    s = {**config.DEFAULTS, "failsafe_after_polls": 3}
+    a, b = {"pci": "0000:88:00.0", "card": "card1"}, {"pci": "0000:b1:00.0", "card": "card3"}
+    lost = loop.LostCards()
+    assert lost.update([a, b], s) == []
+    assert lost.update([a], s) == [] and lost.update([a], s) == []
+    assert lost.update([a], s) == ["card3"]
+    assert lost.update([a, b], s) == []
