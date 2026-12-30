@@ -32,6 +32,7 @@ delays the next sensor read; only the newest requested value is ever sent.
 """
 
 import collections
+import os
 import queue
 import threading
 import time
@@ -56,6 +57,7 @@ TREND_WINDOW_SEC = 4       # rise rate is a least-squares slope over this window
 RISING_C_PER_S = 0.15      # above this the hold timer is paused
 BUSY_SLOWDOWN = 3          # step-down interval multiplier while busy
 BASELINE_SETTLE_SEC = 20   # wait this long after a handoff before learning the baseline
+STUCK_SEC = 30             # the fan loop silent this long = stuck: every fan to 100 %
 
 state = {
     "last_poll_ts": None,      # healthcheck reads this
@@ -92,6 +94,7 @@ state = {
 }
 history = collections.deque(maxlen=HISTORY_LEN)   # [ts, control_c, floor_pct, driven_fan_avg]
 _fan_wake = threading.Event()
+_forced = threading.Event()   # the stuck-loop guard wrote the fans itself: write them again
 
 
 def _log(msg: str) -> None:
@@ -164,6 +167,90 @@ def activity(loaded: list, argos: dict) -> tuple:
     if idle:
         why.append("no model loaded")
     return busy, bool(idle), "; ".join(why)
+
+
+class LostCards:
+    """A card that was readable and now is not: it may be hung and still hot,
+    and the other card's temperature says nothing about it."""
+
+    def __init__(self):
+        self.seen = {}            # pci (or card name) -> [card name, polls missed]
+
+    def update(self, gpus: list, s: dict) -> list:
+        """-> names of the cards missed for failsafe_after_polls polls or more."""
+        here = {g.get("pci") or g.get("card"): g.get("card") for g in gpus}
+        for key, name in here.items():
+            self.seen[key] = [name, 0]
+        for key, v in self.seen.items():
+            if key not in here:
+                v[1] += 1
+        return [name for name, missed in self.seen.values() if missed >= s["failsafe_after_polls"]]
+
+
+KFD_PROC = "/sys/class/kfd/kfd/proc"
+
+
+def gpu_procs(root: str = KFD_PROC) -> set:
+    """PIDs of the programs holding memory on an AMD GPU (the kernel's KFD
+    list). Empty when nothing does, or the list can't be read."""
+    out = set()
+    try:
+        pids = os.listdir(root)
+    except OSError:
+        return out
+    for pid in pids:
+        try:
+            for name in os.listdir(os.path.join(root, pid)):
+                if name.startswith("vram_"):
+                    with open(os.path.join(root, pid, name)) as f:
+                        if int(f.read().strip() or 0) > 0:
+                            out.add(pid)
+                            break
+        except (OSError, ValueError):
+            continue          # it exited while we looked
+    return out
+
+
+class ProcWatch:
+    """A program that just appeared on a GPU is about to work: count that as
+    busy for gpu_proc_boost_sec, before any power or temperature shows it."""
+
+    def __init__(self):
+        self.seen = None
+        self.until = 0.0
+
+    def update(self, pids: set, now: float, s: dict) -> bool:
+        if self.seen is not None and pids - self.seen:
+            self.until = now + s["gpu_proc_boost_sec"]
+        self.seen = set(pids)
+        return now < self.until
+
+
+class StuckGuard:
+    """Nothing else moves the fans if the loop hangs (a sensor read on a hung
+    card), and the GPU blower has no other controller. After STUCK_SEC without
+    a poll, set every fan we drive to 100 %; the loop takes them back when it
+    runs again."""
+
+    def __init__(self, fans, started: float):
+        self.fans = fans
+        self.started = started
+        self.stuck = False
+
+    def check(self, last_poll_ts, now: float) -> None:
+        if now - (last_poll_ts or self.started) < STUCK_SEC:
+            self.stuck = False
+            return
+        if self.stuck:
+            return
+        _log(f"The fan loop has been silent for {STUCK_SEC}s: all fans to 100%.")
+        self.stuck = self.fans.set_floors(100, 100)     # False: try again next time
+        _forced.set()
+
+    def run(self) -> None:
+        while True:
+            time.sleep(2)
+            self.check(state["last_poll_ts"], time.time())
 
 
 class FanCap:
@@ -318,10 +405,12 @@ class FanWriter:
         self._want = None
         self._cv = threading.Condition()
 
-    def request(self, pct: int, detect_ts, system_pct=None) -> None:
-        """pct: GPU fan floor; system_pct: system fan floor (None = same as pct)."""
+    def request(self, pct: int, detect_ts, system_pct=None, gpu_pct=None) -> None:
+        """pct: the controller's floor; system_pct: system fan floor (None = same
+        as pct); gpu_pct: what the GPU fans get (None = same as pct)."""
         with self._cv:
-            self._want = (pct, pct if system_pct is None else system_pct, detect_ts, time.time())
+            self._want = (pct, pct if system_pct is None else system_pct,
+                          pct if gpu_pct is None else gpu_pct, detect_ts)
             self._cv.notify()
 
     def run(self) -> None:
@@ -329,12 +418,12 @@ class FanWriter:
             with self._cv:
                 while self._want is None:
                     self._cv.wait()
-                pct, sys_pct, detect_ts, req_ts = self._want
+                pct, sys_pct, gpu_pct, detect_ts = self._want
                 self._want = None
             t0 = time.time()
-            ok = True if self.fans is None else self.fans.set_floors(pct, sys_pct)
+            ok = True if self.fans is None else self.fans.set_floors(gpu_pct, sys_pct)
             t1 = time.time()
-            self.results.put({"pct": pct, "sys": sys_pct, "ok": ok, "detect_ts": detect_ts, "t0": t0, "t1": t1})
+            self.results.put({"pct": pct, "sys": sys_pct, "gpu": gpu_pct, "ok": ok, "detect_ts": detect_ts, "t0": t0, "t1": t1})
             if ok:
                 _fan_wake.set()
             else:
@@ -363,13 +452,16 @@ def run_forever(fans) -> None:
     heat_state = {}
     asst = assist.Assist()
     sys_applied = None          # system fan floor last written (assist on)
+    gpu_applied = None          # GPU fan floor last written
+    procs_watch = ProcWatch()
+    lost_cards, was_lost = LostCards(), []
     owned_min = fans.owned_min_pct if fans is not None else 0
     has_owned = fans is None or bool(fans.owned)
     writer = FanWriter(fans)
     threading.Thread(target=_supervise, args=(writer.run,), daemon=True, name="fan-writer").start()
     no_temps = 0
     last_phase = None
-    pending = None              # (gpu pct, system pct) requested from the writer, not yet answered
+    pending = None              # (floor, system pct, gpu pct) requested from the writer, not yet answered
     last_change_ts = time.time()
     learned_baseline = None
     last_hist_ts = 0.0
@@ -390,6 +482,9 @@ def run_forever(fans) -> None:
     while True:
         s = config.load()
         now = time.time()
+        if _forced.is_set():
+            _forced.clear()
+            sys_applied = gpu_applied = pending = None
 
         # Results from the writer thread.
         while True:
@@ -397,7 +492,7 @@ def run_forever(fans) -> None:
                 r = writer.results.get_nowait()
             except queue.Empty:
                 break
-            if (r["pct"], r["sys"]) == pending:
+            if (r["pct"], r["sys"], r["gpu"]) == pending:
                 pending = None
             if not r["ok"]:
                 _log(f"Setting fan minimum to {r['pct']}% failed; retrying in {PUSH_RETRY_SEC}s.")
@@ -407,7 +502,7 @@ def run_forever(fans) -> None:
             if r["sys"] != sys_applied and r["pct"] != r["sys"]:
                 _log(f"System fans \u2192 {r['sys']}% ({state['assist_why'] or 'handed back'})." if r["sys"]
                      else "System fans handed back to the board.")
-            sys_applied = r["sys"]
+            sys_applied, gpu_applied = r["sys"], r["gpu"]
             last_change_ts = r["t1"]
             if r["pct"] == old:
                 continue                 # only the system fans changed
@@ -434,10 +529,21 @@ def run_forever(fans) -> None:
             continue
 
         gpus = sensors.get_gpu_sensors()
+        lost = lost_cards.update(gpus, s)
+        if lost != was_lost:
+            _log(f"No readings from {', '.join(lost)}: fans at least {s['failsafe_fan_pct']}%." if lost
+                 else "All cards are readable again.")
+            was_lost = lost
+            trend = Trend()       # the hottest card changed: that jump is not heating
         temp, card, source = control_temp(gpus, s["mem_offset_c"])
         rate, predicted = 0.0, None
         loaded = loaded_cards(gpus, s)
         busy, idle, busy_why = activity(loaded, models.fresh())
+        procs = gpu_procs()
+        working = busy               # real work: only this turns the (loud) load floor on
+        if procs_watch.update(procs, now, s):
+            busy, idle = True, False
+            busy_why = "; ".join(x for x in (busy_why, "a program just started on a GPU") if x)
 
         if temp is None:
             no_temps += 1
@@ -470,7 +576,7 @@ def run_forever(fans) -> None:
             _set(**tguard.state(s))
             rate = trend.add(now, temp)
             predicted = predict(temp, rate, s)
-            floor_on = [busy_why] if busy and s["load_floor_pct"] > 0 else []
+            floor_on = [busy_why] if working and s["load_floor_pct"] > 0 else []
             target, reason = compute_target(predicted, floor_on, s, rate, now_c=temp, why=busy_why)
             if busy_why and busy_why not in reason:
                 reason = f"{reason}; {busy_why}"
@@ -503,21 +609,31 @@ def run_forever(fans) -> None:
                                                busy=busy, idle=idle)
         if no_temps >= s["failsafe_after_polls"]:
             phase = "failsafe"
+        if lost and temp is not None:
+            desired = max(desired or 0, s["failsafe_fan_pct"], ctl.floor or 0)
+            ctl.needed_ts, ctl.held, ctl.last_step_ts = now, 0.0, None
+            phase, countdown, reason = "failsafe", 0, f"no readings from {', '.join(lost)}"
+
         capped = fan_cap.apply(desired, phase, temp, s, now)
         if capped != desired:
             desired = capped
             reason = f"{reason}; capped at {capped}%"
 
         gpu_fan = max(desired if desired is not None else 0, owned_min) if has_owned else desired
+        gpu_write = desired
+        if procs and has_owned:      # something holds a GPU: keep the GPU fan a step up
+            gpu_write = max(desired, s["gpu_proc_floor_pct"])
+            gpu_fan = max(gpu_fan, s["gpu_proc_floor_pct"])
         if tiers:
             sys_want, a_phase, a_why = asst.decide(temp, gpu_fan, now, s, failsafe=phase == "failsafe")
         else:
             asst.decide(None, None, now, {**s, "assist_enabled": False})
             sys_want, a_phase, a_why = desired, "off", ""
-        want = (desired, sys_want)
-        if want != (ctl.floor, sys_applied) and want != pending:
+        want = (desired, sys_want, gpu_write)
+        if want != (ctl.floor, sys_applied, gpu_applied) and want != pending:
             pending = want
-            writer.request(desired, ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None, sys_want)
+            writer.request(desired, ctl.rise_ts if ctl.floor is None or desired > ctl.floor else None,
+                           sys_want, gpu_write)
 
         if temp is not None:
             try:
@@ -563,7 +679,8 @@ def run_forever(fans) -> None:
                 loaded_cards=loaded, busy=busy, idle=idle, busy_why=busy_why, last_poll_ts=now,
                 gpu_fan_pct=gpu_fan, assist_pct=sys_want if tiers else None, assist_phase=a_phase,
                 assist_why=a_why, heat=heat_state.get("heat", {}),
-                last_error=None if temp is not None else state["last_error"],
+                last_error=(f"No readings from {', '.join(lost)}." if lost
+                            else None if temp is not None else state["last_error"]),
             )
         time.sleep(s["poll_sec"])
 
@@ -602,6 +719,8 @@ def start_background_thread() -> threading.Thread:
         # On a normal stop (SIGTERM from docker), give the fans back to the board.
         import atexit
         atexit.register(fans.release)
+        threading.Thread(target=_supervise, args=(StuckGuard(fans, time.time()).run,),
+                         daemon=True, name="stuck-guard").start()
     t = threading.Thread(target=_supervise, args=(run_forever, fans), daemon=True, name="fan-loop")
     t.start()
     if fans is not None:

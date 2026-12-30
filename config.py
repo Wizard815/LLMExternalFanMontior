@@ -65,6 +65,11 @@ DEFAULTS = {
     "load_power_w": 100,
     "load_busy_pct": 50,
     "load_floor_pct": 80,
+    # Programs on the GPUs (KFD list): the GPU fan stays at gpu_proc_floor_pct
+    # or more while one holds memory, and a new one counts as busy for
+    # gpu_proc_boost_sec (slower step-down; it does not turn the load floor on).
+    "gpu_proc_floor_pct": 35,
+    "gpu_proc_boost_sec": 30,
 
     # Fast up, slow down. After the floor stops being needed it holds for
     # hold_sec, then drops step_down_pct every step_down_sec until it reaches
@@ -156,6 +161,8 @@ SCHEMA = {
     "load_power_w": (float, 0, 400),
     "load_busy_pct": (float, 0, 100),
     "load_floor_pct": (int, 0, 100),
+    "gpu_proc_floor_pct": (int, 0, 100),
+    "gpu_proc_boost_sec": (float, 0, 600),
     "hold_sec": (float, 0, 3600),
     "step_down_sec": (float, 1, 600),
     "step_down_pct": (int, 1, 100),

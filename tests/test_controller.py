@@ -202,3 +202,44 @@ def test_cap_and_argos_settings_survive_a_reload():
     import pytest
     with pytest.raises(ValueError):
         config.save({"argos_url": "http://a\nb"})
+
+
+def test_a_card_that_stops_reporting_is_missed_after_the_failsafe_polls():
+    s = {**config.DEFAULTS, "failsafe_after_polls": 3}
+    a, b = {"pci": "a", "card": "card1"}, {"pci": "b", "card": "card3"}
+    lost = loop.LostCards()
+    assert lost.update([a, b], s) == []
+    assert lost.update([a], s) == [] and lost.update([a], s) == []
+    assert lost.update([a], s) == ["card3"]
+    assert lost.update([a, b], s) == []
+
+
+def test_a_new_gpu_program_counts_as_busy(tmp_path):
+    (tmp_path / "7").mkdir()
+    (tmp_path / "7" / "vram_1").write_text("1024")
+    (tmp_path / "8").mkdir()
+    (tmp_path / "8" / "vram_1").write_text("0")
+    assert loop.gpu_procs(str(tmp_path)) == {"7"}
+    watch, s = loop.ProcWatch(), {**config.DEFAULTS, "gpu_proc_boost_sec": 30}
+    assert not watch.update({"7"}, 0, s)          # already there at start
+    assert watch.update({"7", "9"}, 10, s) and watch.update({"7", "9"}, 39, s)
+    assert not watch.update({"7", "9"}, 41, s)
+
+
+def test_a_stuck_loop_sends_every_fan_to_full_once():
+    writes = []
+
+    class Fans:
+        def set_floors(self, gpu, system):
+            writes.append((gpu, system))
+            return True
+
+    guard = loop.StuckGuard(Fans(), started=0)
+    loop._forced.clear()
+    guard.check(None, loop.STUCK_SEC - 1)
+    guard.check(100, 110)
+    assert writes == []
+    guard.check(100, 100 + loop.STUCK_SEC)
+    guard.check(100, 200)
+    assert writes == [(100, 100)] and loop._forced.is_set()
+    loop._forced.clear()

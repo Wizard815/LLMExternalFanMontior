@@ -32,7 +32,9 @@ MI50 16 GB in a cramped case, its fan on System Fan #2.
   temperature and fan history, per-GPU sensors, a draggable curve, presets and
   settings that save as you edit them.
 - **Safety:** threads restart themselves after a crash; if GPU sensors vanish
-  for `failsafe_after_polls` polls the floor goes to `failsafe_fan_pct`; on start
+  for `failsafe_after_polls` polls the floor goes to `failsafe_fan_pct` (also
+  when only one card stops reporting); if the fan loop is silent for 30 s every
+  driven fan goes to 100%; on start
   it adopts whatever the fans are held at and steps down normally. If the fan
   chip is missing or not writable it runs in dry-run mode (decisions shown,
   nothing set). The optional thermal guard (below) restarts or stops named
@@ -96,6 +98,7 @@ re-reads it every cycle. Main keys:
 | `argos_url` / `argos_cards` / `argos_models` / `argos_poll_sec` | off | Argos watch (below) |
 | `mem_offset_c` | 11 | HBM counts as this much hotter (null = ignore HBM) |
 | `failsafe_fan_pct` / `failsafe_after_polls` | 60 / 5 | floor when sensors vanish |
+| `gpu_proc_floor_pct` / `gpu_proc_boost_sec` | 35 / 30 | GPU fan minimum while a program holds a GPU; a new program counts as busy this long (slower step-down, no load floor) |
 | `perf_control` | false | perf on demand on/off |
 
 Default curve and presets are tuned for codebox, where the board idles the
