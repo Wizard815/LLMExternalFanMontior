@@ -721,7 +721,11 @@ def run_forever(ilo) -> None:
                 _log("Paused. The fan minimum is left where it is.")
                 perf_ctl.release()
             last_phase = "paused"
-            _set(phase="paused", countdown_sec=0, last_poll_ts=now)
+            # The duct fans keep their speed, but the ESP32 still gets the real
+            # temperature, so its backup-fan and full-speed points still work.
+            paused_gpus = ilo_fan.get_gpu_sensors()
+            gfans.heat(curve_temp(paused_gpus, s["mem_offset_c"]).get("temp"))
+            _set(gpus=paused_gpus, phase="paused", countdown_sec=0, last_poll_ts=now)
             time.sleep(s["poll_sec"])
             continue
 

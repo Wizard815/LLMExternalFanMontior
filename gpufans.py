@@ -7,6 +7,8 @@ fan curve drives these fans and iLO's chassis fans become the assist.
 Fail-safe, twice over:
 - every send carries ttl and fs: if the ESP32 stops hearing from fan-bridge
   for ttl seconds it runs the fans at gpu_fans_failsafe_pct (100) by itself
+- the keep-alive stops when the control loop has said nothing for ttl seconds
+  (stuck or crashed), so it cannot hold an old speed and temperature there
 - while the ESP32 can't be reached the loop drops the tiers and drives iLO
   from the curve again, as if assist were off
 
@@ -252,6 +254,7 @@ class GpuFans:
         self._want = None          # (pct, pcts, detect_ts, temp)
         self._temp = None          # newest card temperature
         self._sent_temp = None     # the one in the last SET
+        self._fed = 0.0            # when the control loop last spoke (monotonic)
         self._cv = threading.Condition()
         self.fails = 0
         self.stalled = []          # fitted channels (1-based) the ESP32 calls stalled
@@ -274,6 +277,7 @@ class GpuFans:
         with self._cv:
             self._want = (int(pct), pcts, detect_ts, temp)
             self._temp = temp
+            self._fed = time.monotonic()
             self._cv.notify()
 
     def heat(self, temp) -> None:
@@ -281,6 +285,7 @@ class GpuFans:
         the card heats, and the ESP32 may switch a fan on temperature alone."""
         with self._cv:
             self._temp = temp
+            self._fed = time.monotonic()
             if temp is not None and self._sent_temp is not None and abs(temp - self._sent_temp) >= 2:
                 self._cv.notify()
 
@@ -303,8 +308,8 @@ class GpuFans:
                 continue
             if want is not None:
                 last = want
-            if last is None:
-                continue
+            if last is None or time.monotonic() - self._fed > s["gpu_fans_ttl_sec"]:
+                continue           # no loop behind it: stay quiet, the ESP32 fails safe
             pct, pcts, detect_ts, _ = last
             temp = self._sent_temp = self._temp
             t0 = time.time()

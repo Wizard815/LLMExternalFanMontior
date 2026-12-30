@@ -411,7 +411,10 @@ open resets most DevKits, which run 100 % for 2 s while they boot.
 What goes wrong: if the ESP32 can't be reached for 3 sends in a row, the tiers
 drop and iLO follows the curve again, as if assist were off. The ESP32 runs
 `gpu_fans_failsafe_pct` (100) by itself once it hasn't heard from fan-bridge
-for `gpu_fans_ttl_sec`. With tiers
+for `gpu_fans_ttl_sec`. If the control loop
+sticks or crashes, fan-bridge stops those keep-alives, so the same failsafe
+runs. While paused, the fans keep their speed and the ESP32 still gets the card
+temperature. With tiers
 on, heat ease counts the fans as maxed once the GPU fans and the iLO assist are
 both at 100 %.
 
