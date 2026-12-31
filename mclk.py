@@ -22,6 +22,7 @@ import threading
 import time
 
 import ilo_fan
+import perf
 
 TARGET_RAW = os.environ.get("FAN_BRIDGE_MCLK", "off").strip().lower()
 TARGET_PCI = [p.strip() for p in os.environ.get("FAN_BRIDGE_MCLK_PCI", "").split(",") if p.strip()]
@@ -115,6 +116,7 @@ def _apply(pci, dev, target, log):
         readback = open(os.path.join(dev, "pp_table"), "rb").read()
         if got != target or readback != new:
             raise RuntimeError(f"verify failed: top MCLK {got}, readback {'ok' if readback == new else 'differs'}")
+        perf.forget()           # perf.py may have changed the level meanwhile: it writes its own again
     except Exception as e:
         log(f"MCLK {pci}: {e} -> restoring backup {os.path.basename(backup)}")
         try:

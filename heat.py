@@ -40,7 +40,8 @@ held = {}        # pci -> level (>0) while eased; read by perf._held
 
 
 def held_cards() -> set:
-    return {p for p, lvl in held.items() if lvl > 0}
+    # list(): the web thread reads this while the fan loop changes it
+    return {p for p, lvl in list(held.items()) if lvl > 0}
 
 
 def _strained(g: dict, s: dict, hard: bool) -> bool:
@@ -62,6 +63,7 @@ class Card:
         self.strain_since = None   # strained (with fans uncapped) since
         self.cool_since = None
         self.changed_ts = 0.0
+        self.failed_ts = None      # last time the write to the card failed
 
 
 class HeatEase:
@@ -109,29 +111,42 @@ class HeatEase:
     def update(self, gpus: list, s: dict, now: float, fans_uncapped: bool, busy: bool, log) -> dict:
         if not s.get("heat_enabled"):
             for pci in list(held_cards()):
-                self._set(pci, 0, now, "heat ease off", log)
+                if self._may_write(pci, now, s):
+                    self._set(pci, 0, now, "heat ease off", log)
             return {"heat": {}}
         for g in gpus:
             pci = g.get("pci")
             if not pci or pci not in _vega_pcis():
                 continue
             d = self.decide(g, s, now, fans_uncapped, busy)
-            if d:
+            if d and self._may_write(pci, now, s):
                 self._set(pci, d[0], now, d[1], log, card=g.get("card"))
         return {"heat": {p: {"level": c.level, "name": LEVEL_NAMES[c.level]} for p, c in self.cards.items()}}
 
+    def _may_write(self, pci, now, s) -> bool:
+        """False for heat_after_sec after a write that failed (a read-only /gpu
+        mount, a card that is gone): the loop asks 10x a second, and every try
+        is a log line that goes to disk."""
+        failed = self.cards.get(pci, Card()).failed_ts
+        return failed is None or not 0 <= now - failed < s["heat_after_sec"]
+
     def _set(self, pci, level, now, why, log, card=None):
-        old = self.cards.get(pci, Card()).level
-        try:
-            self.writer(pci, level)
-        except OSError as e:
-            log(f"Heat ease {card or pci}: could not set {LEVEL_NAMES[level]}: {e}")
-            return
-        self.commit(pci, level, now)
-        if level:
-            held[pci] = level
-        else:
-            held.pop(pci, None)
+        import power
+        c = self.cards.setdefault(pci, Card())
+        old = c.level
+        with power.write_lock:     # /api/power must not see the card half changed
+            try:
+                self.writer(pci, level)
+            except OSError as e:
+                c.failed_ts = now
+                log(f"Heat ease {card or pci}: could not set {LEVEL_NAMES[level]}: {e}")
+                return
+            c.failed_ts = None
+            self.commit(pci, level, now)
+            if level:
+                held[pci] = level
+            else:
+                held.pop(pci, None)
         self.events += 1
         arrow = "↑" if level > old else "↓"
         log(f"Heat ease {card or pci} {arrow} {LEVEL_NAMES[level]} ({why}).")
@@ -184,9 +199,12 @@ def apply_level(pci: str, level: int) -> None:
         if limited:      # power.py owns the core mask; just give the memory states back
             _w(os.path.join(dev, "pp_dpm_mclk"), " ".join(str(i) for i, _, _ in mclk))
         else:
-            _w(level_path, "auto")
-            perf.forget()            # perf.py writes its own level on its next cycle
+            # What the card had before (the host may pin "high"); with
+            # perf-on-demand on, perf.py writes its own on its next cycle.
+            _w(level_path, power.prior_level(pci))
+            perf.forget()
         return
+    power.remember_level(c)
     _w(level_path, "manual")
     if not limited:
         _w(os.path.join(dev, "pp_dpm_sclk"), " ".join(str(i) for i, _, _ in power.parse_dpm(
