@@ -266,7 +266,17 @@ class LostCards:
 
     def update(self, gpus: list, s: dict) -> list:
         """-> names of the cards missed for failsafe_after_polls polls or more."""
-        here = {g.get("pci") or g.get("card"): g.get("card") for g in gpus}
+        # The rocm-smi fallback gives no PCI address. Such a reading is the card
+        # already known under that name, not a new one: otherwise one fallback
+        # poll left a "card1" entry that sysfs (which keys by PCI) never fed
+        # again, and the failsafe stayed on until a restart.
+        names = {v[0]: key for key, v in self.seen.items()}
+        here = {}
+        for g in gpus:
+            pci, card = g.get("pci"), g.get("card")
+            if pci and card in self.seen and card != pci:
+                del self.seen[card]       # known by name only until now
+            here[pci or names.get(card) or card] = card
         for key, name in here.items():
             self.seen[key] = [name, 0]
         for key, v in self.seen.items():
