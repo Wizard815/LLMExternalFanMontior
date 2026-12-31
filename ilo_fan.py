@@ -30,6 +30,21 @@ def log(msg: str) -> None:
         pass
 
 
+_said = {}   # key -> (time, text) of the last log_limited line
+
+
+def log_limited(key: str, msg: str, every: float = 60.0) -> None:
+    """log(), but the same trouble is written at most once per `every` seconds:
+    a fault that repeats on each poll (10 a second) or each retry must not fill
+    the log and the evidence files with one line."""
+    now = time.monotonic()
+    last = _said.get(key)
+    if last is not None and now - last < every:
+        return
+    _said[key] = now
+    log(msg)
+
+
 # ---------------------------------------------------------------------------
 # Temperature reading
 # ---------------------------------------------------------------------------
@@ -135,9 +150,23 @@ def get_gpu_sensors_sysfs() -> list:
     return results
 
 
+SMI_EVERY_SEC = 1.0
+_smi = {"ts": None, "cards": []}
+
+
 def get_gpu_sensors() -> list:
-    """sysfs first (fast, has power/busy); rocm-smi only if sysfs gives nothing."""
-    return get_gpu_sensors_sysfs() or get_junction_temps()
+    """sysfs first (fast, has power/busy); rocm-smi only if sysfs gives nothing.
+    rocm-smi is a ~160 ms subprocess (10 s when it hangs), so the fallback runs
+    at most once a second; polls in between reuse its answer."""
+    cards = get_gpu_sensors_sysfs()
+    if cards:
+        _smi["ts"] = None
+        return cards
+    now = time.monotonic()
+    if _smi["ts"] is None or now - _smi["ts"] >= SMI_EVERY_SEC:
+        _smi["cards"] = get_junction_temps()
+        _smi["ts"] = time.monotonic()
+    return [dict(c) for c in _smi["cards"]]
 
 
 def get_junction_temps() -> list:
@@ -168,14 +197,16 @@ def get_junction_temps() -> list:
             ["rocm-smi", "--showtemp", "--json"],
             capture_output=True, text=True, timeout=10, check=True,
         )
-    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired) as e:
-        log(f"ERROR reading rocm-smi: {e}")
+    except (OSError, subprocess.SubprocessError) as e:
+        log_limited("rocm-smi", f"ERROR reading rocm-smi: {e}")
         return []
 
     try:
         data = json.loads(out.stdout)
     except json.JSONDecodeError:
-        log(f"ERROR parsing rocm-smi output: {out.stdout[:200]}")
+        log_limited("rocm-smi-parse", f"ERROR parsing rocm-smi output: {out.stdout[:200]}")
+        return []
+    if not isinstance(data, dict):
         return []
 
     results = []
@@ -306,9 +337,9 @@ class IloFanController:
         try:
             r = self._request("PATCH", json=body)
         except requests.RequestException as e:
-            log(f"ERROR setting fan minimum: {e}")
+            log_limited("ilo-patch", f"ERROR setting fan minimum: {e}")
             return False
         if r.status_code not in (200, 204):
-            log(f"PATCH {self.THERMAL_PATH} -> {r.status_code}: {r.text[:200]}")
+            log_limited("ilo-patch", f"PATCH {self.THERMAL_PATH} -> {r.status_code}: {r.text[:200]}")
             return False
         return True
