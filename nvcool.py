@@ -53,12 +53,17 @@ def _num(text: str):
         return None   # "[N/A]", "[Not Supported]"
 
 
-def parse(out: str) -> list:
+def parse(out: str, fields=None) -> list:
+    """fields: the names asked for. A card name with a comma in it then still
+    reads right: the numbers are counted from the end of the line."""
+    n = len(fields) if fields else None
     cards = []
     for line in out.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) < len(_BASE):
+        if len(parts) < (n or len(_BASE)):
             continue
+        if n and len(parts) > n:
+            parts = [", ".join(parts[:len(parts) - n + 1])] + parts[len(parts) - n + 1:]
         temp = _num(parts[1])
         if temp is None:
             continue
@@ -90,7 +95,7 @@ class Reader:
                     raise
                 out = read_smi(_BASE)
                 self._fields = _BASE
-            cards, err = parse(out), ""
+            cards, err = parse(out, self._fields), ""
         except FileNotFoundError:
             cards, err = [], "nvidia-smi is not in this container (it needs runtime: nvidia)."
         except (subprocess.SubprocessError, OSError) as e:
@@ -122,14 +127,20 @@ class Cooler:
 
     def decide(self, cards: list, floor: int, now: float, s: dict) -> int:
         """floor is the minimum without these cards: the ramp starts from it."""
-        if not s.get("nv_enabled") or not cards:
+        if not s.get("nv_enabled") or (not cards and self.pct == 0):
             # No reading: iLO still watches the card's sensor itself.
             self.__init__()
             return 0
         want, hot, working = 0, None, False
-        hottest = max(c["temp_c"] for c in cards)
-        self._temps = [(t, v) for t, v in self._temps if now - t <= RISE_SEC] + [(now, hottest)]
-        rising = hottest - min(v for _, v in self._temps) >= RISE_C
+        if not cards:
+            # The readings stopped while the fans were up for a working card
+            # (nvidia-smi hung or failed). It may still be hot: hold, then step
+            # down as after work, instead of dropping the minimum at once.
+            self._temps, rising = [], False
+        else:
+            hottest = max(c["temp_c"] for c in cards)
+            self._temps = [(t, v) for t, v in self._temps if now - t <= RISE_SEC] + [(now, hottest)]
+            rising = hottest - min(v for _, v in self._temps) >= RISE_C
         for c in cards:
             temp, power, busy = c["temp_c"], c.get("power_w"), c.get("busy_pct")
             # A model left loaded draws power without working or heating: not enough on its own.
@@ -155,7 +166,8 @@ class Cooler:
             return 0
         if self._busy_ts is not None and now - self._busy_ts < s["nv_hold_sec"]:
             if not working:
-                self.why = f"holding after NVIDIA work, {s['nv_hold_sec'] - (now - self._busy_ts):.0f}s left"
+                self.why = (f"{'holding after NVIDIA work' if cards else 'no NVIDIA reading: holding'}, "
+                            f"{s['nv_hold_sec'] - (now - self._busy_ts):.0f}s left")
             return self.pct
         if self._down_ts is None or now - self._down_ts >= s["nv_step_down_sec"]:
             self._down_ts = now
@@ -163,5 +175,5 @@ class Cooler:
             if self.pct <= floor:
                 self.pct = 0
         if not working:
-            self.why = "stepping down after NVIDIA work"
+            self.why = "stepping down after NVIDIA work" if cards else "no NVIDIA reading: stepping down"
         return self.pct
