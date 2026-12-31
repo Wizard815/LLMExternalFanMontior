@@ -95,3 +95,32 @@ def test_restart_only_proxy_acts_on_all_names_and_skips_missing():
     assert posts == ["/containers/quartz/restart?t=10", "/containers/missing/restart?t=10",
                      "/containers/maya/restart?t=10"]
     assert "card1 96C" in logs[0] and "quartz, maya" in logs[0]
+
+
+def test_background_guard_does_not_make_the_caller_wait():
+    """A restart can take 30 s per container; the fan loop calls check() and
+    must get straight back."""
+    import threading
+    import time
+    guard.DOCKER_URL = "http://proxy:2375"
+    gate, calls = threading.Event(), []
+
+    def slow(method, path, timeout=30):
+        calls.append((method, path))
+        if method == "POST":
+            gate.wait(5)
+        return [{"Names": ["/quartz"]}] if method == "GET" else None
+
+    g, logs = guard.Guard(docker=slow, background=True), []
+    t0 = time.time()
+    g.check(HOT, S, 1000.0, logs.append)
+    assert time.time() - t0 < 1 and g.trips == 1 and "in progress" in g.last_result
+    g.check(HOT, S, 2000.0, logs.append)          # still acting: no second pile of calls
+    gate.set()
+    for _ in range(100):
+        if not g._acting:
+            break
+        time.sleep(0.02)
+    assert ("POST", "/containers/quartz/restart?t=10") in calls
+    assert sum(1 for c in calls if c[0] == "POST") == 1
+    assert "restart quartz" in g.last_result and logs

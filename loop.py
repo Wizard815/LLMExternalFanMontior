@@ -635,7 +635,7 @@ def run_forever(ilo) -> None:
     fan_cap = FanCap()
     trend = Trend()
     perf_ctl = perf.PerfController()
-    tguard = thermal_guard.Guard()
+    tguard = thermal_guard.Guard(background=True)
     heat_ctl = heat.HeatEase()
     heat_state = {}
     writer = IloWriter(ilo)
@@ -754,7 +754,13 @@ def run_forever(ilo) -> None:
             # temperature, so its backup-fan and full-speed points still work.
             paused_gpus = ilo_fan.get_gpu_sensors()
             gfans.heat(curve_temp(paused_gpus, s["mem_offset_c"]).get("temp"))
-            _set(gpus=paused_gpus, phase="paused", countdown_sec=0, last_poll_ts=now)
+            # Pause leaves the fans where they are, which is when the last line
+            # of defence matters most: the guard (if switched on) still watches.
+            try:
+                tguard.check(paused_gpus, s, now, _log)
+            except Exception as e:
+                _log(f"Thermal guard error: {e}")
+            _set(gpus=paused_gpus, phase="paused", countdown_sec=0, last_poll_ts=now, **tguard.state(s))
             time.sleep(s["poll_sec"])
             continue
 
