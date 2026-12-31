@@ -133,6 +133,8 @@ def api_settings():
         settings = config.save(body)
     except (ValueError, TypeError, IndexError) as e:
         return jsonify({"error": str(e)}), 400
+    except OSError as e:
+        return jsonify({"error": f"could not write the settings file: {e}"}), 500
     return jsonify({"ok": True, "settings": _settings_payload(settings)})
 
 
@@ -140,7 +142,9 @@ def api_settings():
 def api_presets(action):
     """apply / save / delete, body {"name": "..."}. save stores the current
     targets + busy minimum + timing under that name."""
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        body = {}
     fn = {"apply": config.apply_preset, "save": config.save_preset, "delete": config.delete_preset}.get(action)
     if fn is None:
         return jsonify({"error": "unknown action"}), 404
@@ -148,6 +152,8 @@ def api_presets(action):
         settings = fn(str(body.get("name", "")))
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
+    except OSError as e:
+        return jsonify({"error": f"could not write the settings file: {e}"}), 500
     return jsonify({"ok": True, "settings": _settings_payload(settings)})
 
 
