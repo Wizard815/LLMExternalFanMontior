@@ -39,7 +39,7 @@ if [ "${FLASH:-1}" = "1" ]; then
   docker compose stop fan-bridge
   docker run --rm --device "$dev:$dev" --entrypoint python3 fan-bridge:latest \
     -m esptool --chip esp32 --port "$dev" --baud 460800 \
-    write_flash 0x0 /app/firmware/mi50_duo.bin \
+    write-flash 0x0 /app/firmware/mi50_duo.bin \
     || { docker compose up -d; die "Flashing failed. fan-bridge is running again; hold the ESP32's BOOT button and retry."; }
 fi
 
