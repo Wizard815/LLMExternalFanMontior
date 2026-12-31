@@ -64,6 +64,7 @@ _lock = threading.Lock()
 _MAX_LOG_LINES = 200
 HISTORY_LEN = 900          # one point per second -> 15 min
 PUSH_RETRY_SEC = 5         # back off after a failed PATCH
+FAIL_LOG_EVERY_SEC = 60    # a failure that repeats is logged this often
 TREND_WINDOW_SEC = 4       # rise rate is a least-squares slope over this window
 RISING_C_PER_S = 0.15      # above this the fans never step down
 FALLING_C_PER_S = 0.1      # falling this fast after a raise: give it time before adding more
@@ -630,6 +631,30 @@ def _make_ilo():
         return None
 
 
+_workers = {}
+
+
+def _helpers(ilo):
+    """The iLO writer, the GPU fan sender and the nvidia-smi reader, each on its
+    own thread, started once. run_forever is restarted after a crash; making new
+    ones each time left the old threads running: a second sender on the same
+    serial port, and one more nvidia-smi a second per crash."""
+    if not _workers:
+        writer, gfans, nv_reader = IloWriter(ilo), gpufans.GpuFans(), nvcool.Reader()
+        for name, fn, args in (("ilo-writer", writer.run, ()), ("gpu-fans", gfans.run, ()),
+                               ("nvidia-smi", nv_reader.run, (lambda: config.load()["nv_enabled"],))):
+            threading.Thread(target=_supervise, args=(fn, *args), daemon=True, name=name).start()
+        _workers.update(writer=writer, gfans=gfans, nv_reader=nv_reader)
+    writer = _workers["writer"]
+    for q in (writer.results, _workers["gfans"].results):     # answers to the run that crashed
+        while True:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                break
+    return writer, _workers["gfans"], _workers["nv_reader"]
+
+
 def run_forever(ilo) -> None:
     ctl = FloorController()
     fan_cap = FanCap()
@@ -638,14 +663,10 @@ def run_forever(ilo) -> None:
     tguard = thermal_guard.Guard(background=True)
     heat_ctl = heat.HeatEase()
     heat_state = {}
-    writer = IloWriter(ilo)
-    threading.Thread(target=_supervise, args=(writer.run,), daemon=True, name="ilo-writer").start()
-    gfans = gpufans.GpuFans()
-    threading.Thread(target=_supervise, args=(gfans.run,), daemon=True, name="gpu-fans").start()
+    writer, gfans, nv_reader = _helpers(ilo)
     asst = assist.Assist()
-    nv_reader, nv_cool = nvcool.Reader(), nvcool.Cooler()
-    threading.Thread(target=_supervise, args=(nv_reader.run, lambda: config.load()["nv_enabled"]),
-                     daemon=True, name="nvidia-smi").start()
+    nv_cool = nvcool.Cooler()
+    ilo_fails, ilo_fail_log_ts = 0, 0.0   # PATCHes failed in a row, and when that was last logged
     ilo_applied = None          # what iLO last accepted (curve floor, or the assist's with tiers on)
     gpu_pending = None          # (floor, pcts) asked of the GPU fans, not yet answered
     gpu_pcts = None             # per-channel speeds the GPU fans' ESP32 last accepted
@@ -686,8 +707,18 @@ def run_forever(ilo) -> None:
             if r["pct"] == pending:
                 pending = None
             if not r["ok"]:
-                _log(f"Setting fan minimum to {r['pct']}% failed; retrying in {PUSH_RETRY_SEC}s.")
+                # Retried every PUSH_RETRY_SEC for as long as iLO is away: say so
+                # at once, then once a minute, not 17,000 fsynced lines a day.
+                ilo_fails += 1
+                if now - ilo_fail_log_ts >= FAIL_LOG_EVERY_SEC:
+                    ilo_fail_log_ts = now
+                    _log(f"Setting fan minimum to {r['pct']}% failed"
+                         + (f" ({ilo_fails} times in a row)" if ilo_fails > 1 else "")
+                         + f"; retrying every {PUSH_RETRY_SEC}s.")
                 continue
+            if ilo_fails:
+                _log(f"iLO takes the fan minimum again (after {ilo_fails} failed tries).")
+                ilo_fails, ilo_fail_log_ts = 0, 0.0
             prev_ilo, ilo_applied = ilo_applied, r["pct"]
             if r["main"] and r["pct"] == ctl.floor and prev_ilo != ctl.floor:
                 _log(f"iLO follows the curve: fan minimum {r['pct']}%.")
