@@ -412,11 +412,19 @@ temperature. With tiers
 on, heat ease counts the fans as maxed once the GPU fans and the iLO assist are
 both at 100 %.
 
+## Core clock steps
+
+From `heat_core_c` (93) on the junction, heat ease drops one top core clock
+state every `heat_core_step_sec`, up to `heat_core_max_steps`, whether or not
+the fans are maxed. At 2 C above it, the first state goes at once. States come
+back once the card is 4 C or more under. Work keeps running, only slower. Put
+`guard_limit_c` well above it, or the guard restarts the containers first.
+
 ## Thermal guard (optional)
 
 A last line of defence behind the fans, off by default. The fans reach 100 % at the
 top of the curve (96 °C on the default curve) first; the guard sits above that. When any GPU's
-junction temperature reaches `guard_limit_c` (default 98 °C; HBM: `guard_memory_c`, 93), `guard.py`
+junction temperature reaches `guard_limit_c` (default 100 °C; HBM: `guard_memory_c`, 93), `guard.py`
 restarts (or stops) the containers in `guard_containers`, so a runaway
 inference job is cut off even if the fans cannot keep up. Restart suits
 on-demand engines such as Argos sidecars: the model is killed, the container's
@@ -438,7 +446,8 @@ has cooled.
 | Setting | Default | Meaning |
 |---|---|---|
 | `guard_enabled` | `false` | Turn the guard on |
-| `guard_limit_c` | `98` | Junction temperature that trips it (80–110) |
+| `guard_limit_c` | `100` | Junction temperature that trips it (80–110) |
+| `guard_rise_c` | `3` | Also trips this close under the limit when the junction rose this much in 1 s (0 = off) |
 | `guard_cooldown_sec` | `60` | Shortest time between two trips |
 | `guard_action` | `restart` | `restart` or `stop` |
 | `guard_containers` | `[]` | Container names, e.g. `["quartz", "llaminar", "maya"]` |

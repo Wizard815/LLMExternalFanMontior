@@ -170,7 +170,8 @@ DEFAULTS = {
     # Thermal guard (guard.py): the last line behind the fans. At guard_limit_c
     # junction it restarts/stops the listed containers once per overheat.
     "guard_enabled": False,
-    "guard_limit_c": 98,         # after the fans (and assist) and heat ease have had their go
+    "guard_rise_c": 3,           # fire early: this close under the limit and up this much in 1 s (0 = off)
+    "guard_limit_c": 100,        # after the fans (and assist) and heat ease have had their go
     "guard_cooldown_sec": 60,
     "guard_action": "restart",   # "restart" or "stop"
     "guard_containers": [],      # container names, e.g. ["quartz", "llaminar", "maya"]
@@ -187,6 +188,12 @@ DEFAULTS = {
     "heat_relax_junction_c": 88,
     "heat_relax_memory_c": 84,
     "heat_relax_sec": 120,
+    # Core clock steps (junction only, whatever the fans do): from heat_core_c
+    # drop one top core state every heat_core_step_sec, up to
+    # heat_core_max_steps of them. 0 = off.
+    "heat_core_c": 93,
+    "heat_core_step_sec": 2,
+    "heat_core_max_steps": 6,
 
     # Evidence (evidence.py): sensor/fan/Argos snapshots and the event log on
     # /data, fsynced, so they survive a crash or reboot.
@@ -262,6 +269,7 @@ SCHEMA = {
     "perf_power_w": (float, 0, 400),
     "guard_enabled": (bool, None, None),
     "guard_limit_c": (float, 80, 110),      # not lower: the guard stops containers, and 60 C is a normal load
+    "guard_rise_c": (float, 0, 10),
     "guard_memory_c": (float, 80, 110),
     "guard_cooldown_sec": (float, 10, 3600),
     "heat_enabled": (bool, None, None),
@@ -273,6 +281,9 @@ SCHEMA = {
     "heat_relax_junction_c": (float, 50, 105),
     "heat_relax_memory_c": (float, 50, 100),
     "heat_relax_sec": (float, 10, 3600),
+    "heat_core_c": (float, 0, 105),
+    "heat_core_step_sec": (float, 0.5, 30),
+    "heat_core_max_steps": (int, 1, 8),
     "evidence_enabled": (bool, None, None),
     "evidence_sec": (float, 0.5, 60),
     "evidence_keep_days": (int, 1, 365),

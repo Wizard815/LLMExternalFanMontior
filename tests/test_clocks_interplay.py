@@ -80,6 +80,20 @@ def test_a_power_clock_limit_lifted_on_an_eased_card_keeps_manual(gpu):
     assert _read(dev, "pp_dpm_mclk") == "0 1"
 
 
+def test_a_power_clock_request_keeps_heat_eases_core_steps(gpu, monkeypatch):
+    """A limit set or lifted through /api/power rewrites the core mask; the
+    clock steps heat ease took for a hot card must stay."""
+    dev, _ = gpu
+    real = power._read                                     # real sysfs reads back the table
+    monkeypatch.setattr(power, "_read",
+                        lambda p: LEVELS.strip() if p.endswith("pp_dpm_sclk") else real(p))
+    heat.HeatEase()._set(P, heat.MEM_TOP + 3, 100.0, "test", QUIET)
+    assert _read(dev, "pp_dpm_sclk") == "0 1 2 3 4 5"
+    for ask in (1801, None):
+        _, errors = power.apply({P: {"sclk_mhz": ask}}, control_c=93, log=QUIET)
+        assert errors == [] and _read(dev, "pp_dpm_sclk") == "0 1 2 3 4 5"
+
+
 def test_lifting_someone_elses_manual_is_still_a_raise_when_hot(gpu):
     dev, _ = gpu
     with open(os.path.join(dev, "power_dpm_force_performance_level"), "w") as f:

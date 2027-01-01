@@ -187,6 +187,9 @@ def _set_one(c, want):
     """want: from clean()."""
     with write_lock:
         _set_one_locked(c, want)
+        level = heat.held.get(c["pci"])
+        if level and level > heat.MEM_TOP:  # the core mask above undid heat ease's clock steps
+            heat.apply_level(c["pci"], level)
 
 
 def _set_one_locked(c, want):

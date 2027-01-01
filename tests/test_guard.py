@@ -44,7 +44,7 @@ def test_trips_once_restarts_only_running_and_rearms():
     g, d = _guard(["quartz"])
     logs = []
     g.check(HOT, S, 1000, logs.append)
-    assert ("POST", "/containers/quartz/restart?t=10") in d.calls
+    assert ("POST", "/containers/quartz/restart?t=0") in d.calls
     assert not any("maya" in p for m, p in d.calls if m == "POST")
     assert g.trips == 1 and not g.armed
     g.check(HOT, S, 2000, logs.append)            # still hot: no restart loop
@@ -92,8 +92,8 @@ def test_restart_only_proxy_acts_on_all_names_and_skips_missing():
     logs = []
     g.check(HOT, {**S, "guard_containers": ["quartz", "missing", "maya"]}, 1000, logs.append)
     posts = [p for m, p in d.calls if m == "POST"]
-    assert posts == ["/containers/quartz/restart?t=10", "/containers/missing/restart?t=10",
-                     "/containers/maya/restart?t=10"]
+    assert posts == ["/containers/quartz/restart?t=0", "/containers/missing/restart?t=0",
+                     "/containers/maya/restart?t=0"]
     assert "card1 96C" in logs[0] and "quartz, maya" in logs[0]
 
 
@@ -121,6 +121,6 @@ def test_background_guard_does_not_make_the_caller_wait():
         if not g._acting:
             break
         time.sleep(0.02)
-    assert ("POST", "/containers/quartz/restart?t=10") in calls
+    assert ("POST", "/containers/quartz/restart?t=0") in calls
     assert sum(1 for c in calls if c[0] == "POST") == 1
     assert "restart quartz" in g.last_result and logs
