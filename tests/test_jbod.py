@@ -106,3 +106,11 @@ class JbodTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_the_esp32s_answer_cannot_carry_markup():
+    got = jbod._clean({"pct": 40, "rpm": [1200, "<img src=x onerror=alert(1)>"], "mode": "server", "ok": True,
+                       "selftest": {"state": "done", "fans": [{"verdict": "ok (slow)", "rpm30": "<script>x</script>"}]}})
+    assert got["pct"] == 40 and got["rpm"][0] == 1200 and got["mode"] == "server" and got["ok"] is True
+    assert got["selftest"]["fans"][0]["verdict"] == "ok (slow)"
+    assert "<" not in repr(got) and ">" not in repr(got)

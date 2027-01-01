@@ -272,3 +272,13 @@ def test_a_port_saved_while_the_sender_waits_does_not_lose_the_first_speed():
         time.sleep(0.05)
     config.save({"gpu_fans_host": ""})
     assert sent[:1] == ["192.0.2.7"]
+
+
+def test_a_serial_host_must_be_a_device(tmp_path):
+    import pytest
+    f = tmp_path / "settings.json"
+    f.write_text("{}")
+    for bad in (f"serial:{f}", "serial:/dev/../etc/passwd", "/hostdev/../data/settings.json"):
+        with pytest.raises(ValueError):
+            gpufans.SerialLink(bad)
+    assert gpufans.SerialLink("/dev/ttyUSB0").path == "/dev/ttyUSB0"

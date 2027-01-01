@@ -261,9 +261,9 @@ SCHEMA = {
     "perf_busy_pct": (float, 0, 100),
     "perf_power_w": (float, 0, 400),
     "guard_enabled": (bool, None, None),
-    "guard_limit_c": (float, 60, 110),
+    "guard_limit_c": (float, 80, 110),      # not lower: the guard stops containers, and 60 C is a normal load
+    "guard_memory_c": (float, 80, 110),
     "guard_cooldown_sec": (float, 10, 3600),
-    "guard_memory_c": (float, 60, 110),
     "heat_enabled": (bool, None, None),
     "heat_junction_c": (float, 70, 110),
     "heat_memory_c": (float, 60, 100),

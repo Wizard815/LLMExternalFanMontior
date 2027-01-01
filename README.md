@@ -313,6 +313,7 @@ FAN_BRIDGE_TOKEN=<openssl rand -hex 24>
 FAN_BRIDGE_POWER_TOKEN=<another one; the same value in Argos -> Profiles -> Power>
 JBOD_TOKEN=<API_TOKEN from the ESP32's secrets.h>
 FAN_BIND=0.0.0.0   # or 127.0.0.1 / this host's LAN address
+FAN_ALLOWED_HOSTS= # only if you open the page by a full domain name and set no token, e.g. fans.example.com
 ```
 
 - Settings, presets, the JBOD self-test and `POST /api/power` then need an
@@ -441,7 +442,7 @@ has cooled.
 | Setting | Default | Meaning |
 |---|---|---|
 | `guard_enabled` | `false` | Turn the guard on |
-| `guard_limit_c` | `98` | Junction temperature that trips it (60–110) |
+| `guard_limit_c` | `98` | Junction temperature that trips it (80–110) |
 | `guard_cooldown_sec` | `60` | Shortest time between two trips |
 | `guard_action` | `restart` | `restart` or `stop` |
 | `guard_containers` | `[]` | Container names, e.g. `["quartz", "llaminar", "maya"]` |
