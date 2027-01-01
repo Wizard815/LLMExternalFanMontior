@@ -1,6 +1,7 @@
 """Thermal guard: an optional last line of defence behind the fan curve.
 
-When any GPU's junction reaches guard_limit_c (or HBM reaches guard_memory_c), the guard restarts
+When any GPU's junction reaches guard_limit_c (or HBM reaches guard_memory_c, or the junction
+is within guard_rise_c of the limit and rose that much in a second), the guard restarts
 (or stops) the containers listed in guard_containers, so a runaway inference
 job is cut off even if the fans cannot keep up. It is meant for engines that
 can be started again on demand (e.g. Argos sidecars: a restart kills the
@@ -21,10 +22,12 @@ not trip again until the card has dropped below the limit (no restart loops).
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
 
+RISE_SEC = 1.0
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 DOCKER_URL = os.environ.get("GUARD_DOCKER_URL", "").rstrip("/")
 
@@ -69,6 +72,23 @@ class Guard:
         self.armed = True            # re-armed once every card is back below the limit
         self.trips = 0
         self.last_result = None
+        self.recent = {}             # card -> [(time, junction)] of the last RISE_SEC
+
+    def _rising(self, gpus: list, s: dict, now: float) -> list:
+        """Cards close under the limit and climbing so fast that waiting for the
+        limit would be too late: within guard_rise_c of it, and up by at least
+        that much in the last second."""
+        jump, out = s.get("guard_rise_c") or 0, []
+        for g in gpus:
+            name = g.get("card") or g.get("name") or "?"
+            j = g.get("junction_c")
+            if j is None:
+                continue
+            pts = [(t, v) for t, v in self.recent.get(name, []) if now - t <= RISE_SEC] + [(now, j)]
+            self.recent[name] = pts
+            if jump and j >= s["guard_limit_c"] - jump and j - min(v for _, v in pts) >= jump:
+                out.append((name, j))
+        return out
 
     def state(self, s: dict) -> dict:
         return {"guard_enabled": s["guard_enabled"], "guard_trips": self.trips,
@@ -92,11 +112,37 @@ class Guard:
                 found.add(n.lstrip("/"))
         return [n for n in names if n in found]
 
+    def _act(self, names: list, action: str) -> list:
+        """All at once and with no grace period (t=0 kills at once): at the
+        limit the load has to be gone before the card drops off the bus."""
+        done, errors = [], []
+
+        def one(n):
+            try:
+                self._docker("POST", f"/containers/{n}/{action}?t=0")
+                done.append(n)
+            except urllib.error.HTTPError as e:
+                if e.code != 404:          # 404: no such container, skip it
+                    errors.append(e)
+            except (urllib.error.URLError, OSError, ValueError) as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=one, args=(n,), daemon=True) for n in names]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=35)
+        if errors:
+            raise errors[0]
+        return sorted(done, key=names.index)
+
     def check(self, gpus: list, s: dict, now: float, log) -> None:
         if not s.get("guard_enabled"):
             self.armed = True
             return
+        rising = self._rising(gpus, s, now)
         hot = hot_cards(gpus, s["guard_limit_c"], s.get("guard_memory_c"))
+        hot += [c for c in rising if c[0] not in {n for n, _ in hot}]
         if not hot:
             self.armed = True
             return
@@ -116,14 +162,7 @@ class Guard:
             return
         try:
             targets = self._running(names)
-            done = []
-            for n in targets:
-                try:
-                    self._docker("POST", f"/containers/{n}/{action}?t=10")
-                    done.append(n)
-                except urllib.error.HTTPError as e:
-                    if e.code != 404:          # 404: no such container, skip it
-                        raise
+            done = self._act(targets, action)
             self.last_result = (f"{cards} (limits {s['guard_limit_c']:.0f}C junction / {s.get('guard_memory_c') or '-'}C HBM): {action} "
                                 f"{', '.join(done) if done else 'nothing (none of ' + ', '.join(names) + ' running)'}")
         except (urllib.error.URLError, OSError, ValueError) as e:

@@ -26,8 +26,8 @@ heat_relax_sec below heat_relax_junction_c and heat_relax_memory_c, and goes
 straight back to normal once the card is idle and cool.
 
 The core steps are for the junction only and do not wait for the fans: from
-heat_core_c one step every heat_core_step_sec; from CORE_URGENT_C above it,
-straight to the first core step and then four times as fast. A core step comes
+heat_core_c one step every heat_core_step_sec; at CORE_URGENT_C above it (95),
+straight down to the lowest core state. A core step comes
 back after CORE_RELAX_SEC at CORE_RELAX_C or more below heat_core_c.
 heat_core_c = 0 turns them off.
 
@@ -44,7 +44,8 @@ import time
 
 LEVEL_NAMES = {0: "normal", 1: "unpinned", 2: "no overclock"}
 MEM_TOP = 2            # the last level without a core step
-CORE_URGENT_C = 2      # this far over heat_core_c: no waiting
+CORE_URGENT_C = 2      # this far over heat_core_c: emergency, no waiting
+CORE_FLOOR = 8         # drop this many core states: only the lowest is left
 CORE_RELAX_C = 4       # this far under heat_core_c ...
 CORE_RELAX_SEC = 10    # ... for this long: give one core step back
 
@@ -96,11 +97,11 @@ class HeatEase:
         if core_c and j is not None and j >= core_c:
             c.cool_since = None
             c.strain_since = c.strain_since or now
-            urgent = j >= core_c + CORE_URGENT_C
-            if urgent and c.level <= MEM_TOP:
-                return MEM_TOP + 1, _why(g, "core clock down")
-            every = s["heat_core_step_sec"] / (4 if urgent else 1)
-            if c.level < MEM_TOP + s["heat_core_max_steps"] and now - c.changed_ts >= every:
+            if j >= core_c + CORE_URGENT_C:
+                if c.level < MEM_TOP + CORE_FLOOR:
+                    return MEM_TOP + CORE_FLOOR, _why(g, "emergency: lowest core clock")
+                return None
+            if c.level < MEM_TOP + s["heat_core_max_steps"] and now - c.changed_ts >= s["heat_core_step_sec"]:
                 return c.level + 1, _why(g, "core clock down")
             return None
         hard = _strained(g, s, hard=True)

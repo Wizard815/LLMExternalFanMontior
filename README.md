@@ -193,7 +193,7 @@ back once the card is 4 C or more under. Work keeps running, only slower. Put
 ## Thermal guard (optional)
 
 A last line of defence behind the fan curve, off by default. When any GPU's
-junction temperature reaches `guard_limit_c` (default 98 °C; HBM: `guard_memory_c`, 93), `guard.py`
+junction temperature reaches `guard_limit_c` (default 100 °C; HBM: `guard_memory_c`, 93), `guard.py`
 restarts (or stops) the containers in `guard_containers`, so a runaway
 inference job is cut off even if the fans cannot keep up. Restart suits
 on-demand engines such as Argos's llama sidecars (`llama-rocm` on codebox):
@@ -211,7 +211,8 @@ request loads it again once the card has cooled.
 | Setting | Default | Meaning |
 |---|---|---|
 | `guard_enabled` | `false` | Turn the guard on |
-| `guard_limit_c` | `98` | Junction temperature that trips it (60–110) |
+| `guard_limit_c` | `100` | Junction temperature that trips it (60–110) |
+| `guard_rise_c` | `3` | Also trips this close under the limit when the junction rose this much in 1 s (0 = off) |
 | `guard_memory_c` | `93` | HBM temperature that trips it |
 | `guard_cooldown_sec` | `60` | Shortest time between two trips |
 | `guard_action` | `restart` | `restart` or `stop` |
