@@ -1,6 +1,6 @@
 # HANDOFF: LLMExternalFanMontior (fan-bridge, was ilofanmonitorgpu)
 
-State on 2026-12-24.
+State on 2026-12-31.
 
 ## What this is
 
@@ -8,8 +8,10 @@ Drives server fans from MI50 temperatures, and gives Argos an API for GPU power 
 
 ## State
 
-- `ILO-AMD` = `e75a67bea`, with PR 4 merged on 2026-12-24. `handoff` has the same code.
-- PR 4 brings up the GPU fans with only one fan wired, plus firmware 1.5.0. 98 tests pass against a fake ESP32, and `HANDOFF.md` on `ILO-AMD` says one fan passed on a real board on the bench. **It has not been tested in the server.** It changes cooling, so do task 1 before you deploy it. To go back, use `7673be6e0`.
+- `ILO-AMD` = `bf68ec2`. Since PR 4 (one fan wired, firmware 1.5.0) it also has PR 7 (dashboard built around the duct fans, firmware 2.0 and the one-step install, fans speed up when a program appears on a GPU) and PR 8 (clock reads every 2 s, chassis fans ramp for an NVIDIA card with no fan).
+- PR 9 (fail safe when the loop stops or a card stops reporting) is open.
+- 137 tests pass against fakes. **None of this has been tested in the server.** It changes cooling, so do task 1 before you deploy it. The server still runs `7673be6e0`; use that to go back.
+- Python packages are pinned in `requirements.txt` and the base image is `rocm/rocm-terminal:6.4`. The image was built and the tests were run inside it on 2026-12-31, without GPUs or an ESP32.
 
 ## Branches
 
@@ -32,7 +34,7 @@ Drives server fans from MI50 temperatures, and gives Argos an API for GPU power 
 ## Traps
 
 - Fans are the only cooling for the cards and disks. Never leave fan control stopped, and keep the failsafe working.
-- Tests: `pytest tests`.
+- Tests: `pip install -r requirements-dev.txt`, then `python3 -m pytest tests`.
 - Set the tokens in `.env`. If you set the power token, set it in Argos too, or its power calls get a 401.
 - No IP addresses, server paths or tokens in this public repo.
 - Keep the curve method. Do not replace it with fan targets.
