@@ -641,7 +641,7 @@ function renderJbod() {
   if (J.esp_ok && esp.rpm) {
     $('jbFans').className = '';
     const mx = Math.max(1500, ...esp.rpm);
-    $('jbFans').innerHTML = esp.rpm.map((r, i) => `<div class="fanrow"><span>Fan ${i + 1}${esp.stalled && esp.stalled[i] ? ' ⚠' : ''}</span><div class="bar"><i style="width:${clamp(r / mx * 100, 0, 100)}%;background:${esp.stalled && esp.stalled[i] ? 'var(--crit)' : 'var(--s3)'}"></i></div><span class="v" style="width:auto">${r}</span></div>`).join('') +
+    $('jbFans').innerHTML = esp.rpm.map((r, i) => `<div class="fanrow"><span>Fan ${i + 1}${esp.stalled && esp.stalled[i] ? ' ⚠' : ''}</span><div class="bar"><i style="width:${clamp(r / mx * 100, 0, 100)}%;background:${esp.stalled && esp.stalled[i] ? 'var(--crit)' : 'var(--s3)'}"></i></div><span class="v" style="width:auto">${fmt(r)}</span></div>`).join('') +
       '<div class="muted" style="font-size:12px;text-align:right">rpm</div>';
   } else if (J.enabled) { $('jbFans').className = 'muted'; $('jbFans').textContent = 'No reading from the ESP32.'; }
   const bits = [];
@@ -707,8 +707,8 @@ function renderSelftest(esp) {
   $('jbTest').disabled = !JB.esp_ok || t.state === 'running';
   $('jbTestState').textContent = t.state === 'running' ? `running, step ${t.step} of ${t.of}…` : t.state === 'done' ? 'last result:' : '';
   const html = t.state === 'done' && t.fans ? t.fans.map((f, i) => `<div class="row" style="align-items:baseline"><span class="k" style="white-space:nowrap">Fan ${i + 1}</span>
-    <span style="text-align:right"><span style="color:${f.verdict === 'ok' ? 'var(--good)' : f.verdict.startsWith('ok') ? 'var(--warn)' : 'var(--crit)'}">${esc(f.verdict)}</span><br>
-    <span class="muted">${f.rpm30} / ${f.rpm60} / ${f.rpm100} rpm at 30/60/100 %</span></span></div>`).join('') : '';
+    <span style="text-align:right"><span style="color:${f.verdict === 'ok' ? 'var(--good)' : String(f.verdict).startsWith('ok') ? 'var(--warn)' : 'var(--crit)'}">${esc(f.verdict)}</span><br>
+    <span class="muted">${fmt(f.rpm30)} / ${fmt(f.rpm60)} / ${fmt(f.rpm100)} rpm at 30/60/100 %</span></span></div>`).join('') : '';
   if ($('jbTestOut')._h !== html) { $('jbTestOut').innerHTML = html; $('jbTestOut')._h = html; }
 }
 $('jbReset').addEventListener('click', () => saveSettings({jbod_curve: DEFAULT_JB_CURVE}, 'JBOD curve reset'));

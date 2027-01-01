@@ -34,6 +34,7 @@ USB. The port stays open: opening it resets most DevKits (100 % for ~2 s).
 import http.client
 import json
 import os
+import stat
 import select
 import queue
 import threading
@@ -125,6 +126,9 @@ def is_serial(host: str) -> bool:
     return host.startswith(("/dev/", "/hostdev/", "serial:"))   # /hostdev: the host's /dev in the container
 
 
+SERIAL_DIRS = ("/dev/", "/hostdev/")
+
+
 class SerialLink:
     """The ESP32 on a USB serial port: raw 115200 8N1, kept open."""
 
@@ -132,6 +136,15 @@ class SerialLink:
 
     def __init__(self, path: str, opener=None):
         self.path = path[len("serial:"):] if path.startswith("serial:") else path
+        # a serial port only: this path is opened read-write and written to, and it comes from a setting
+        real = os.path.normpath(self.path)
+        try:
+            is_char = stat.S_ISCHR(os.stat(real).st_mode)
+        except OSError:
+            is_char = True                                     # not there (yet): opening it fails by itself
+        if not real.startswith(SERIAL_DIRS) or not is_char:
+            raise ValueError(f"{self.path} is not a serial port (a character device under /dev or /hostdev)")
+        self.path = real
         self.fd = None
         self.opener = opener or self._open
         self.buf = b""

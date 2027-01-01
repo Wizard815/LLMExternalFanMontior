@@ -6,6 +6,7 @@ The page (static/index.html) is fully client-side: it polls /api/state and
 """
 
 import hmac
+import ipaddress
 import logging
 import os
 import time
@@ -56,6 +57,31 @@ def _cross_site() -> bool:
     return got not in {h.lower() for h in (request.host, request.headers.get("X-Forwarded-Host", "")) if h}
 
 
+# With no token, the only thing between a web page and the fans is that the page
+# is another site. A page can get round that by pointing its own domain at this
+# host's address after it loads (DNS rebinding); the browser then calls it the
+# same site. Such a request still names the page's domain in Host, so a
+# tokenless write is taken only for a Host that is an address, a bare host
+# name, a home-network name, or one listed in FAN_ALLOWED_HOSTS (commas).
+ALLOWED_HOSTS = {h.strip().lower() for h in os.environ.get("FAN_ALLOWED_HOSTS", "").split(",") if h.strip()}
+_HOME_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa", ".localdomain")
+
+
+def _known_host(host: str) -> bool:
+    try:
+        name = (urlsplit("//" + (host or "")).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    if not name:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return "." not in name or name.endswith(_HOME_SUFFIXES) or name in ALLOWED_HOSTS
+
+
 def _warn_open():
     log = logging.getLogger("fan-bridge")
     if not TOKEN:
@@ -78,6 +104,9 @@ def _writes_need_the_token():
     if _cross_site():
         return jsonify({"error": "refused: another web site started this request"}), 403
     if not TOKEN:
+        if not _known_host(request.host):
+            return jsonify({"error": f"refused: this page was opened as {request.host}, a name fan-bridge does not know. "
+                                     "Open it by address, add the name to FAN_ALLOWED_HOSTS, or set FAN_BRIDGE_TOKEN."}), 403
         return None
     if _same(request.headers.get("X-Fan-Token"), TOKEN):
         return None

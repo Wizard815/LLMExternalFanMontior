@@ -64,6 +64,7 @@ services:
       # Needed to change anything (settings, presets, self-test, power) once set;
       # the page asks for it once. Empty: anyone on your network can change the fans.
       - FAN_BRIDGE_TOKEN=${FAN_BRIDGE_TOKEN:-}
+      - FAN_ALLOWED_HOSTS=${FAN_ALLOWED_HOSTS:-}   # full domain names the page is opened by (tokenless writes)
       - POWER_GUARD_C=95
       # Optional: one of Argos's API keys, if it has any, so fan-bridge can see
       # models load and requests run (set the Argos address in the dashboard).

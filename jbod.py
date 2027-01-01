@@ -262,7 +262,24 @@ def send(host: str, pct: int, ttl: int, failsafe: int, temp, timeout: float = 3.
     req = urllib.request.Request(f"http://{host}/set?{urllib.parse.urlencode(q)}", data=b"", method="POST",
                                  headers={"X-Token": TOKEN})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode())
+        return _clean(json.loads(r.read().decode()))
+
+
+def _clean(v, depth: int = 0):
+    """The ESP32's answer goes to the dashboard as it came. Keep numbers and
+    booleans, and reduce text to plain words, so an answer from something else
+    at that address (or a reflashed board) cannot put markup in the page."""
+    if isinstance(v, (bool, int, float)) or v is None:
+        return v
+    if isinstance(v, str):
+        return "".join(ch for ch in v[:120] if ch.isalnum() or ch in " ._:%/()+,-")
+    if depth >= 4:
+        return None
+    if isinstance(v, list):
+        return [_clean(x, depth + 1) for x in v[:64]]
+    if isinstance(v, dict):
+        return {_clean(str(k)): _clean(x, depth + 1) for k, x in list(v.items())[:64]}
+    return None
 
 
 def start_selftest(host: str, timeout: float = 3.0) -> dict:
@@ -270,7 +287,7 @@ def start_selftest(host: str, timeout: float = 3.0) -> dict:
     ESP32 ignores our speed; results show up in its status."""
     req = urllib.request.Request(f"http://{host}/selftest", data=b"", method="POST", headers={"X-Token": TOKEN})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        resp = json.loads(r.read().decode())
+        resp = _clean(json.loads(r.read().decode()))
     _set(esp=resp, esp_ok=True, esp_error=None, esp_ts=time.time())
     return resp
 
