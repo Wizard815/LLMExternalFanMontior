@@ -625,7 +625,7 @@ def run_forever(ilo) -> None:
     fan_cap = FanCap()
     trend = Trend()
     perf_ctl = perf.PerfController()
-    tguard = thermal_guard.Guard()
+    tguard = thermal_guard.Guard(background=True)
     heat_ctl = heat.HeatEase()
     heat_state = {}
     writer = IloWriter(ilo)

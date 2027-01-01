@@ -95,3 +95,27 @@ def test_restart_only_proxy_acts_on_all_names_and_skips_missing():
     assert posts == ["/containers/quartz/restart?t=0", "/containers/missing/restart?t=0",
                      "/containers/maya/restart?t=0"]
     assert "card1 96C" in logs[0] and "quartz, maya" in logs[0]
+
+
+def test_in_the_fan_loop_a_hung_container_does_not_pause_it():
+    import threading
+    import time
+    guard.DOCKER_URL = "http://proxy:2375"
+    release, fired, logs = threading.Event(), threading.Event(), []
+
+    def docker(method, path, timeout=30):
+        if method == "GET":
+            return [{"Names": ["/quartz"]}]
+        fired.set()
+        release.wait(5)
+
+    g = guard.Guard(docker=docker, background=True)
+    t = time.time()
+    g.check(HOT, {**S, "guard_containers": ["quartz"]}, 1000, logs.append)
+    assert time.time() - t < 1 and fired.wait(2) and logs == []
+    release.set()
+    for _ in range(100):
+        if logs:
+            break
+        time.sleep(0.02)
+    assert "restart quartz" in logs[0]
