@@ -66,7 +66,14 @@ driven from the drive temperatures, in a 3D-printed hinged hanger. See
   took the card out); on start it
   reads the minimum iLO already has and holds/steps it down normally; settings
   are validated and written atomically; the Docker healthcheck fails if the
-  loop stops polling. Without iLO credentials it runs in dry-run mode.
+  loop stops polling. If the loop finishes no pass for 20 s (a sensor read
+  hung in the driver, or a crash on every pass), a watchdog sets iLO to
+  `failsafe_fan_pct` or the current minimum, whichever is higher, and the loop
+  steps down from there when it is back. When fan-bridge is stopped (`docker
+  stop`, a rebuild) it leaves iLO at that same minimum, unless paused, so the
+  chassis fans run faster until it is started again. A failed clock write
+  (read-only `/gpu` mount) is retried after a wait, not on every poll.
+  Without iLO credentials it runs in dry-run mode.
 
 ## How the fan control works
 

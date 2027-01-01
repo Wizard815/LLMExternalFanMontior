@@ -1,6 +1,6 @@
 # HANDOFF: LLMExternalFanMontior (fan-bridge, was ilofanmonitorgpu)
 
-State on 2026-12-31.
+State on 2027-01-01.
 
 ## What this is
 
@@ -9,8 +9,8 @@ Drives server fans from MI50 temperatures, and gives Argos an API for GPU power 
 ## State
 
 - `ILO-AMD` = `bf68ec2`. Since PR 4 (one fan wired, firmware 1.5.0) it also has PR 7 (dashboard built around the duct fans, firmware 2.0 and the one-step install, fans speed up when a program appears on a GPU) and PR 8 (clock reads every 2 s, chassis fans ramp for an NVIDIA card with no fan).
-- PR 9 (fail safe when the loop stops or a card stops reporting) is open.
-- 137 tests pass against fakes. **None of this has been tested in the server.** It changes cooling, so do task 1 before you deploy it. The server still runs `7673be6e0`; use that to go back.
+- PR 9 (fail safe when the loop stops or a card stops reporting) is open. The 2027-01-01 review branch `claude/project-thread-v89u3x` contains it and adds: a watchdog for a stuck control loop, a safe iLO minimum on shutdown, heat ease no longer undone by the power API, ESP32 and JBOD link fixes, settings-file and log-flood fixes.
+- 197 tests pass against fakes. **None of this has been tested in the server.** It changes cooling, so do task 1 before you deploy it. The server still runs `7673be6e0`; use that to go back.
 - Python packages are pinned in `requirements.txt` and the base image is `rocm/rocm-terminal:6.4`. The image was built and the tests were run inside it on 2026-12-31, without GPUs or an ESP32.
 
 ## Branches

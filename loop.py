@@ -40,6 +40,7 @@ Latency: sensors are read from sysfs (~1 ms) every poll_sec. iLO PATCHes
 sensor read; only the newest requested value is ever sent.
 """
 
+import atexit
 import collections
 import os
 import queue
@@ -65,6 +66,7 @@ _MAX_LOG_LINES = 200
 HISTORY_LEN = 900          # one point per second -> 15 min
 PUSH_RETRY_SEC = 5         # back off after a failed PATCH
 FAIL_LOG_EVERY_SEC = 60    # a failure that repeats is logged this often
+STUCK_SEC = 20             # no finished pass of the control loop for this long: it is stuck
 TREND_WINDOW_SEC = 4       # rise rate is a least-squares slope over this window
 RISING_C_PER_S = 0.15      # above this the fans never step down
 FALLING_C_PER_S = 0.1      # falling this fast after a raise: give it time before adding more
@@ -655,6 +657,75 @@ def _helpers(ilo):
     return writer, _workers["gfans"], _workers["nv_reader"]
 
 
+class Watchdog:
+    """Raises iLO's fan minimum itself when the control loop stops finishing
+    passes. The loop can stand still without crashing (a sensor read that
+    hangs in the driver when a card hangs), or crash on every pass. The duct
+    fans' ESP32 then fails safe on its own, because its keep-alives stop. iLO
+    has no such timeout: it would hold whatever minimum it was last given,
+    possibly none, and it cannot see the GPU temperatures."""
+
+    def __init__(self, ilo=None, clock=time.monotonic):
+        self.ilo, self.clock = ilo, clock
+        self.beat = clock()
+        self.tripped = False       # the loop is stuck (said once)
+        self.forced = None         # the minimum this put on iLO
+
+    def feed(self) -> None:
+        """Called by the loop at the end of every pass."""
+        self.beat = self.clock()
+        if self.tripped:
+            self.tripped = False
+            _log("The control loop is running again.")
+
+    def take(self):
+        """-> the minimum this put on iLO while the loop stood still, once (else None)."""
+        forced, self.forced = self.forced, None
+        return forced
+
+    def check(self) -> None:
+        s = config.load()
+        stuck = self.clock() - self.beat
+        if stuck < max(STUCK_SEC, 10 * s["poll_sec"]):
+            return
+        with _lock:
+            known = max(state.get("ilo_want_pct") or 0, state.get("floor_pct") or 0)
+        pct = max(s["failsafe_fan_pct"], known)
+        if not self.tripped:
+            self.tripped = True
+            _log(f"The control loop has not finished a pass for {stuck:.0f}s"
+                 + (f": setting iLO's fan minimum to {pct}%." if self.ilo is not None else "."))
+            _set(phase="failsafe", last_error=f"Control loop stuck for {stuck:.0f}s.")
+        if self.ilo is not None and self.forced != pct and self.ilo.set_fan_floor_pct(pct):
+            self.forced = pct      # a failed PATCH is tried again on the next check
+
+    def run(self) -> None:
+        while True:
+            time.sleep(2)
+            self.check()
+
+
+def _on_exit(ilo) -> None:
+    """fan-bridge is stopping (docker stop, a rebuild): from here on nobody
+    watches the GPU temperatures, so leave iLO at the failsafe minimum or what
+    it has, whichever is higher. The next start finds it and steps down as
+    usual. Not when paused: then the owner has the fans."""
+    try:
+        s = config.load()
+        if s["paused"]:
+            return
+        with _lock:
+            known = max(state.get("ilo_want_pct") or 0, state.get("floor_pct") or 0)
+        pct = max(s["failsafe_fan_pct"], known)
+        if ilo.set_fan_floor_pct(pct):
+            ilo_fan.log(f"Stopping: iLO's fan minimum left at {pct}%.")
+    except Exception as e:
+        ilo_fan.log(f"Stopping: could not set iLO's fan minimum ({e}).")
+
+
+_watchdog = Watchdog()             # fed by the loop; its thread starts in start_background_thread
+
+
 def run_forever(ilo) -> None:
     ctl = FloorController()
     fan_cap = FanCap()
@@ -776,6 +847,15 @@ def run_forever(ilo) -> None:
             else:
                 _log(f"GPU fans \u2193 {max(r['pct'], gpufans.floor_pct(s))}%.")
 
+        forced = _watchdog.take()
+        if forced is not None:
+            # The watchdog raised iLO while this loop stood still: that is what
+            # iLO has now. With the chassis fans on the curve, come down from
+            # there with the usual hold and steps instead of dropping at once.
+            ilo_applied, pending = forced, None
+            if not was_tiers:
+                ctl.adopt(max(ctl.floor or 0, forced), now)
+
         if s["paused"]:
             if last_phase != "paused":
                 _log("Paused. The fan minimum is left where it is.")
@@ -792,6 +872,7 @@ def run_forever(ilo) -> None:
             except Exception as e:
                 _log(f"Thermal guard error: {e}")
             _set(gpus=paused_gpus, phase="paused", countdown_sec=0, last_poll_ts=now, **tguard.state(s))
+            _watchdog.feed()
             time.sleep(s["poll_sec"])
             continue
 
@@ -849,6 +930,7 @@ def run_forever(ilo) -> None:
                 _log(err)
             if no_temps < s["failsafe_after_polls"]:
                 _set(gpus=gpus, last_poll_ts=now, last_error=err)
+                _watchdog.feed()
                 time.sleep(s["poll_sec"])
                 continue
             # Failsafe: at least failsafe_fan_pct. When the sensors come back the
@@ -1024,6 +1106,7 @@ def run_forever(ilo) -> None:
                 last_error=(f"No readings from {', '.join(lost)}." if lost
                             else None if temp is not None else state["last_error"]),
             )
+        _watchdog.feed()
         time.sleep(s["poll_sec"])
 
 
@@ -1072,6 +1155,10 @@ def start_background_thread() -> threading.Thread:
     t.start()
     if ilo is not None:
         threading.Thread(target=_supervise, args=(_ilo_poller, ilo), daemon=True, name="ilo-poller").start()
+        atexit.register(_on_exit, ilo)
+    _watchdog.ilo = ilo
+    _watchdog.feed()
+    threading.Thread(target=_supervise, args=(_watchdog.run,), daemon=True, name="watchdog").start()
     threading.Thread(target=_supervise, args=(jbod.run_forever, _log), daemon=True, name="jbod").start()
     threading.Thread(target=_supervise, args=(models.run_forever, _log), daemon=True, name="argos").start()
     mclk.start_thread(_log)

@@ -127,3 +127,86 @@ def test_a_dead_ilo_is_logged_once_a_minute_not_every_retry(monkeypatch):
     loop._workers.clear()
     lines = [x for x in loop.state["recent_log"] if "failed" in x]
     assert len(lines) == 1, lines
+
+
+class FakeIlo:
+    def __init__(self, ok=True):
+        self.ok, self.sent = ok, []
+
+    def read_status(self):
+        return {}
+
+    def set_fan_floor_pct(self, pct):
+        self.sent.append(pct)
+        return self.ok
+
+
+def test_a_stuck_loop_gets_the_failsafe_minimum_from_the_watchdog(monkeypatch):
+    s = {**config.DEFAULTS, "failsafe_fan_pct": 60}
+    monkeypatch.setattr(config, "load", lambda: dict(s))
+    clock, ilo = [100.0], FakeIlo()
+    wd = loop.Watchdog(ilo, clock=lambda: clock[0])
+    with loop._lock:
+        loop.state.update(ilo_want_pct=0, floor_pct=None, recent_log=[])
+    clock[0] += loop.STUCK_SEC - 1
+    wd.check()
+    assert ilo.sent == []                                   # a slow pass is not a stuck loop
+    clock[0] += 2
+    wd.check()
+    wd.check()
+    assert ilo.sent == [60] and loop.state["phase"] == "failsafe"      # once, not on every check
+    assert sum("has not finished a pass" in x for x in loop.state["recent_log"]) == 1
+    wd.feed()
+    assert wd.take() == 60 and wd.take() is None            # the loop is back and is told what iLO has
+    assert any("running again" in x for x in loop.state["recent_log"])
+
+
+def test_the_watchdog_never_lowers_the_minimum_and_retries_a_failed_patch(monkeypatch):
+    s = {**config.DEFAULTS, "failsafe_fan_pct": 60}
+    monkeypatch.setattr(config, "load", lambda: dict(s))
+    clock, ilo = [0.0], FakeIlo(ok=False)
+    wd = loop.Watchdog(ilo, clock=lambda: clock[0])
+    with loop._lock:
+        loop.state.update(ilo_want_pct=85, floor_pct=70)
+    clock[0] += loop.STUCK_SEC + 1
+    wd.check()
+    wd.check()
+    assert ilo.sent == [85, 85] and wd.forced is None       # iLO refused: asked again
+    ilo.ok = True
+    wd.check()
+    wd.check()
+    assert ilo.sent == [85, 85, 85] and wd.forced == 85
+
+
+def test_after_a_stall_the_loop_steps_down_from_what_the_watchdog_set(monkeypatch):
+    loop._workers.clear()
+    ilo = FakeIlo()
+    monkeypatch.setattr(loop._watchdog, "forced", 60)
+    monkeypatch.setattr(loop._watchdog, "tripped", True)
+    s = {**config.DEFAULTS, "evidence_enabled": False, "heat_enabled": False}
+    monkeypatch.setattr(config, "load", lambda: dict(s))
+    monkeypatch.setattr(ilo_fan, "get_gpu_sensors", lambda: [dict(A), dict(B)])
+    monkeypatch.setattr(models, "fresh", lambda: {})
+    monkeypatch.setattr(loop, "gpu_procs", lambda: set())
+    monkeypatch.setattr(loop, "time", FakeTime(30))
+    with pytest.raises(Stop):
+        loop.run_forever(ilo)
+    loop._workers.clear()
+    # Cool cards: without the adopt the loop would have sent 0 at once.
+    assert loop.state["floor_pct"] == 60 and loop.state["phase"] == "hold"
+    assert 0 not in ilo.sent
+
+
+def test_stopping_leaves_ilo_at_the_failsafe_minimum_unless_paused(monkeypatch):
+    s = {**config.DEFAULTS, "failsafe_fan_pct": 60}
+    monkeypatch.setattr(config, "load", lambda: dict(s))
+    with loop._lock:
+        loop.state.update(ilo_want_pct=0, floor_pct=0)
+    ilo = FakeIlo()
+    loop._on_exit(ilo)
+    with loop._lock:
+        loop.state.update(ilo_want_pct=90)
+    loop._on_exit(ilo)
+    s["paused"] = True
+    loop._on_exit(ilo)
+    assert ilo.sent == [60, 90]
