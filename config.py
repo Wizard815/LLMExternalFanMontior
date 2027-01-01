@@ -268,10 +268,10 @@ SCHEMA = {
     "perf_busy_pct": (float, 0, 100),
     "perf_power_w": (float, 0, 400),
     "guard_enabled": (bool, None, None),
-    "guard_limit_c": (float, 60, 110),
+    "guard_limit_c": (float, 80, 110),      # not lower: the guard stops containers, and 60 C is a normal load
     "guard_rise_c": (float, 0, 10),
+    "guard_memory_c": (float, 80, 110),
     "guard_cooldown_sec": (float, 10, 3600),
-    "guard_memory_c": (float, 60, 110),
     "heat_enabled": (bool, None, None),
     "heat_junction_c": (float, 70, 110),
     "heat_memory_c": (float, 60, 100),
@@ -338,7 +338,10 @@ def clean_curve(points) -> list:
         raise ValueError(f"curve must be {CURVE_POINTS} [temp, pct] points")
     out, prev_t, prev_p = [], CURVE_TEMP_MIN - 1, 0
     for pt in points:
-        t, p = float(pt[0]), int(round(float(pt[1])))
+        t, p = float(pt[0]), float(pt[1])
+        if t != t or p != p or abs(p) == float("inf"):
+            raise ValueError("curve points must be numbers")
+        p = int(round(p))
         t = max(CURVE_TEMP_MIN, min(CURVE_TEMP_MAX, t))
         t = max(t, prev_t + 1)
         p = max(prev_p, min(100, max(0, p)))
@@ -362,7 +365,15 @@ def _coerce(key, value):
         if isinstance(value, str):
             return value.lower() in ("1", "true", "on", "yes")
         return bool(value)
-    v = typ(float(value))
+    try:
+        v = float(value)
+        if v != v:                         # NaN gets past max() and min()
+            raise ValueError
+        v = typ(v)
+    except OverflowError:                  # int(inf), from 1e999 or Infinity in the JSON
+        raise ValueError(f"{key} must be a finite number") from None
+    except ValueError:
+        raise ValueError(f"{key} must be a number") from None
     if lo is not None:
         v = max(lo, v)
     if hi is not None:
@@ -437,27 +448,56 @@ def _write(data: dict) -> None:
     tmp = SETTINGS_PATH + ".tmp"
     with open(tmp, "w") as f:
         json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())        # or a power cut can leave an empty file behind the rename
     os.replace(tmp, SETTINGS_PATH)  # atomic: the loop never reads a half-written file
     _cache["mtime"] = os.path.getmtime(SETTINGS_PATH)
     _cache["data"] = data
+
+
+def _keep(data: dict, mtime) -> None:
+    """Write data back if we can; if /data is full or read-only, carry on with
+    it in memory. Every thread calls load() each cycle: an exception here would
+    stop the fan loop over a file it does not need right now."""
+    try:
+        _write(data)
+    except OSError as e:
+        _cache["mtime"], _cache["data"] = mtime, data
+        if not _cache.get("warned"):
+            _cache["warned"] = True
+            print(f"[fan-bridge] settings could not be written to {SETTINGS_PATH} ({e}); "
+                  "running on the settings in memory.", flush=True)
 
 
 def _load_locked() -> dict:
     try:
         mtime = os.path.getmtime(SETTINGS_PATH)
     except OSError:
-        _write(copy.deepcopy(DEFAULTS))
+        if _cache["data"] is None or _cache["mtime"] is not None:   # no file (yet, or any more)
+            _keep(copy.deepcopy(_cache["data"] or DEFAULTS), None)
         return _cache["data"]
     if mtime == _cache["mtime"] and _cache["data"] is not None:
         return _cache["data"]
+    bad = False
     try:
         with open(SETTINGS_PATH) as f:
             raw = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        raw = _cache["data"] or {}
+        if not isinstance(raw, dict):
+            raise ValueError("settings must be a JSON object")
+    except (OSError, ValueError):       # unreadable, cut short, or not an object
+        if _cache["data"] is None:
+            # First read after a start: the defaults are about to replace it
+            # (no ESP32 address, JBOD off). Keep what was there for the owner.
+            try:
+                os.replace(SETTINGS_PATH, SETTINGS_PATH + ".bad")
+                print(f"[fan-bridge] {SETTINGS_PATH} could not be read; kept as "
+                      f"{os.path.basename(SETTINGS_PATH)}.bad and starting from the defaults.", flush=True)
+            except OSError:
+                pass
+        raw, bad = _cache["data"] or {}, True
     data = _fix_order(_normalize(raw))
-    if data != raw:
-        _write(data)
+    if bad or data != raw:              # bad: put the settings in use back over it
+        _keep(data, mtime)
     else:
         _cache["mtime"], _cache["data"] = mtime, data
     return data

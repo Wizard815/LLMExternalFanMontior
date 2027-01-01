@@ -32,24 +32,22 @@ def _num(v):
 
 class _Out:
     def __init__(self):
-        self.lines = []
-        self._seen = set()
+        self._fam = {}      # name -> its lines; the format wants each metric's samples together
 
     def add(self, name, help_, kind, value, labels=None):
         v = _num(value)
         if v is None:
             return
-        if name not in self._seen:
-            self._seen.add(name)
-            self.lines.append(f"# HELP {name} {help_}")
-            self.lines.append(f"# TYPE {name} {kind}")
+        lines = self._fam.get(name)
+        if lines is None:
+            lines = self._fam[name] = [f"# HELP {name} {help_}", f"# TYPE {name} {kind}"]
         lab = ""
         if labels:
             lab = "{" + ",".join(f'{k}="{_esc(val)}"' for k, val in labels.items()) + "}"
-        self.lines.append(f"{name}{lab} {int(v) if v.is_integer() and abs(v) < 1e15 else repr(v)}")
+        lines.append(f"{name}{lab} {int(v) if v.is_integer() and abs(v) < 1e15 else repr(v)}")
 
     def text(self) -> str:
-        return "\n".join(self.lines) + "\n"
+        return "\n".join(line for lines in self._fam.values() for line in lines) + "\n"
 
 
 def render(st: dict, jb: dict) -> str:

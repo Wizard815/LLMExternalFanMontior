@@ -274,17 +274,11 @@ def test_a_port_saved_while_the_sender_waits_does_not_lose_the_first_speed():
     assert sent[:1] == ["192.0.2.7"]
 
 
-def test_keep_alive_stops_when_the_control_loop_goes_silent(monkeypatch):
-    s = {**config.DEFAULTS, "gpu_fans_host": "fake", "gpu_fans_ttl_sec": 1.0}
-    monkeypatch.setattr(config, "load", lambda: dict(s))
-    sent = []
-    g = gpufans.GpuFans(lambda *a, **kw: sent.append(a) or {})
-    threading.Thread(target=g.run, daemon=True).start()
-    g.request(30, temp=50.0)
-    time.sleep(2.5)            # the loop is stuck: no request() or heat()
-    n = len(sent)
-    time.sleep(1.5)
-    assert n >= 1 and len(sent) == n      # quiet, so the ESP32's own failsafe runs
-    g.heat(60.0)               # the loop is back
-    time.sleep(1.5)
-    assert len(sent) > n and sent[-1][4] == 60.0
+def test_a_serial_host_must_be_a_device(tmp_path):
+    import pytest
+    f = tmp_path / "settings.json"
+    f.write_text("{}")
+    for bad in (f"serial:{f}", "serial:/dev/../etc/passwd", "/hostdev/../data/settings.json"):
+        with pytest.raises(ValueError):
+            gpufans.SerialLink(bad)
+    assert gpufans.SerialLink("/dev/ttyUSB0").path == "/dev/ttyUSB0"

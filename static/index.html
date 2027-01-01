@@ -277,6 +277,10 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const fmt = (v, d = 0) => v == null ? '--' : Number(v).toFixed(d);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let S = null, ST = null, JB = null, hist = [], lastHistTs = 0, dragging = null;
+// The server's clock, not this browser's: history and "last poll" times come from the server, and a
+// phone or PC whose clock is off by minutes drew the charts shifted or empty and showed a stale poll.
+let skew = 0;
+const srvNow = () => Date.now() / 1000 - skew;
 const DEFAULT_CURVE = [[60,15],[70,25],[78,35],[84,50],[90,70],[96,100]];
 const DUCT_CURVE = [[50,30],[60,45],[68,70],[74,85],[80,100],[95,100]];
 const T_MIN = 30, T_MAX = 110;
@@ -502,7 +506,7 @@ function renderStatus() {
   if (st.phase === 'ramp' && st.countdown_sec) label += ` · next step ${st.countdown_sec}s`;
   if (st.dry_run) label += ' (dry run, no iLO)';
   $('phaseText').textContent = label; $('phaseDot').className = 'dot ' + cls;
-  const age = st.last_poll_ts ? Date.now() / 1000 - st.last_poll_ts : null;
+  const age = st.last_poll_ts ? srvNow() - st.last_poll_ts : null;
   $('ago').textContent = age == null ? '' : age > 10 ? `last poll ${Math.round(age)}s ago` : '';
 
   renderDuct(st);
@@ -581,7 +585,7 @@ function timeChart(svg, tip, W0, H, series, yMin, yMax, yUnit, yTicks) {
   const W = svg.clientWidth || W0; svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const padL = 34, padR = 12, padT = 8, padB = 22, pw = W - padL - padR, ph = H - padT - padB;
   svg.innerHTML = '';
-  const now = Date.now() / 1000, t0 = now - 900;
+  const now = srvNow(), t0 = now - 900;
   const x = t => padL + (t - t0) / 900 * pw, y = v => padT + (1 - (clamp(v, yMin, yMax) - yMin) / (yMax - yMin)) * ph;
   for (const v of yTicks) {
     el('line', {x1: padL, x2: W - padR, y1: y(v), y2: y(v), stroke: 'var(--grid)'}, svg);
@@ -638,7 +642,7 @@ function renderJbod() {
   if (J.esp_ok && esp.rpm) {
     $('jbFans').className = '';
     const mx = Math.max(1500, ...esp.rpm);
-    $('jbFans').innerHTML = esp.rpm.map((r, i) => `<div class="fanrow"><span>Fan ${i + 1}${esp.stalled && esp.stalled[i] ? ' ⚠' : ''}</span><div class="bar"><i style="width:${clamp(r / mx * 100, 0, 100)}%;background:${esp.stalled && esp.stalled[i] ? 'var(--crit)' : 'var(--s3)'}"></i></div><span class="v" style="width:auto">${r}</span></div>`).join('') +
+    $('jbFans').innerHTML = esp.rpm.map((r, i) => `<div class="fanrow"><span>Fan ${i + 1}${esp.stalled && esp.stalled[i] ? ' ⚠' : ''}</span><div class="bar"><i style="width:${clamp(r / mx * 100, 0, 100)}%;background:${esp.stalled && esp.stalled[i] ? 'var(--crit)' : 'var(--s3)'}"></i></div><span class="v" style="width:auto">${fmt(r)}</span></div>`).join('') +
       '<div class="muted" style="font-size:12px;text-align:right">rpm</div>';
   } else if (J.enabled) { $('jbFans').className = 'muted'; $('jbFans').textContent = 'No reading from the ESP32.'; }
   const bits = [];
@@ -704,8 +708,8 @@ function renderSelftest(esp) {
   $('jbTest').disabled = !JB.esp_ok || t.state === 'running';
   $('jbTestState').textContent = t.state === 'running' ? `running, step ${t.step} of ${t.of}…` : t.state === 'done' ? 'last result:' : '';
   const html = t.state === 'done' && t.fans ? t.fans.map((f, i) => `<div class="row" style="align-items:baseline"><span class="k" style="white-space:nowrap">Fan ${i + 1}</span>
-    <span style="text-align:right"><span style="color:${f.verdict === 'ok' ? 'var(--good)' : f.verdict.startsWith('ok') ? 'var(--warn)' : 'var(--crit)'}">${esc(f.verdict)}</span><br>
-    <span class="muted">${f.rpm30} / ${f.rpm60} / ${f.rpm100} rpm at 30/60/100 %</span></span></div>`).join('') : '';
+    <span style="text-align:right"><span style="color:${f.verdict === 'ok' ? 'var(--good)' : String(f.verdict).startsWith('ok') ? 'var(--warn)' : 'var(--crit)'}">${esc(f.verdict)}</span><br>
+    <span class="muted">${fmt(f.rpm30)} / ${fmt(f.rpm60)} / ${fmt(f.rpm100)} rpm at 30/60/100 %</span></span></div>`).join('') : '';
   if ($('jbTestOut')._h !== html) { $('jbTestOut').innerHTML = html; $('jbTestOut')._h = html; }
 }
 $('jbReset').addEventListener('click', () => saveSettings({jbod_curve: DEFAULT_JB_CURVE}, 'JBOD curve reset'));
@@ -806,10 +810,11 @@ async function tick() {
   try {
     const j = await api('/api/state');
     ST = j.state; JB = j.jbod;
+    if (j.now) skew = Date.now() / 1000 - j.now;
     if (dragging === null) S = j.settings;
     const h = await api('/api/history?since=' + lastHistTs);
     if (h.history.length) { hist.push(...h.history); lastHistTs = hist[hist.length - 1][0]; }
-    const cut = Date.now() / 1000 - 900; while (hist.length && hist[0][0] < cut) hist.shift();
+    const cut = srvNow() - 900; while (hist.length && hist[0][0] < cut) hist.shift();
     fillSettings(); renderPresets(); renderStatus(); renderJbod(); renderCharts(); renderMode(); if (dragging === null && true) renderCurve();
   } catch (e) {
     $('phaseText').textContent = 'Dashboard lost connection'; $('phaseDot').className = 'dot crit';

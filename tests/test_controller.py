@@ -332,3 +332,22 @@ def test_a_card_that_stops_reporting_is_missed_after_the_failsafe_polls():
     assert lost.update([a], s) == [] and lost.update([a], s) == []
     assert lost.update([a], s) == ["card3"]
     assert lost.update([a, b], s) == []
+
+
+def test_a_reading_without_a_pci_address_is_the_same_card_not_a_new_one():
+    """One poll through the rocm-smi fallback (card names only) must not leave
+    a second entry behind that sysfs never feeds again."""
+    s = {**config.DEFAULTS, "failsafe_after_polls": 2}
+    a, b = {"pci": "0000:88:00.0", "card": "card1"}, {"pci": "0000:b1:00.0", "card": "card3"}
+    lost = loop.LostCards()
+    assert lost.update([a, b], s) == []
+    assert lost.update([{"card": "card1"}, {"card": "card3"}], s) == []      # fallback poll
+    for _ in range(5):
+        assert lost.update([a, b], s) == []
+    # and the other way round: started on the fallback, then sysfs came up
+    lost = loop.LostCards()
+    assert lost.update([{"card": "card1"}, {"card": "card3"}], s) == []
+    for _ in range(5):
+        assert lost.update([a, b], s) == []
+    # a card that really goes is still missed, on either path
+    assert lost.update([a], s) == [] and lost.update([{"card": "card1"}], s) == ["card3"]

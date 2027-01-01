@@ -97,25 +97,30 @@ def test_restart_only_proxy_acts_on_all_names_and_skips_missing():
     assert "card1 96C" in logs[0] and "quartz, maya" in logs[0]
 
 
-def test_in_the_fan_loop_a_hung_container_does_not_pause_it():
+def test_background_guard_does_not_make_the_caller_wait():
+    """A restart can take 30 s per container; the fan loop calls check() and
+    must get straight back."""
     import threading
     import time
     guard.DOCKER_URL = "http://proxy:2375"
-    release, fired, logs = threading.Event(), threading.Event(), []
+    gate, calls = threading.Event(), []
 
-    def docker(method, path, timeout=30):
-        if method == "GET":
-            return [{"Names": ["/quartz"]}]
-        fired.set()
-        release.wait(5)
+    def slow(method, path, timeout=30):
+        calls.append((method, path))
+        if method == "POST":
+            gate.wait(5)
+        return [{"Names": ["/quartz"]}] if method == "GET" else None
 
-    g = guard.Guard(docker=docker, background=True)
-    t = time.time()
-    g.check(HOT, {**S, "guard_containers": ["quartz"]}, 1000, logs.append)
-    assert time.time() - t < 1 and fired.wait(2) and logs == []
-    release.set()
+    g, logs = guard.Guard(docker=slow, background=True), []
+    t0 = time.time()
+    g.check(HOT, S, 1000.0, logs.append)
+    assert time.time() - t0 < 1 and g.trips == 1 and "in progress" in g.last_result
+    g.check(HOT, S, 2000.0, logs.append)          # still acting: no second pile of calls
+    gate.set()
     for _ in range(100):
-        if logs:
+        if not g._acting:
             break
         time.sleep(0.02)
-    assert "restart quartz" in logs[0]
+    assert ("POST", "/containers/quartz/restart?t=0") in calls
+    assert sum(1 for c in calls if c[0] == "POST") == 1
+    assert "restart quartz" in g.last_result and logs

@@ -24,9 +24,11 @@ Safety:
 """
 
 import glob
+import math
 import os
 import threading
 
+import heat
 import ilo_fan
 import perf
 
@@ -36,6 +38,22 @@ TOKEN = os.environ.get("FAN_BRIDGE_POWER_TOKEN", "")
 
 _lock = threading.Lock()
 limits = {}   # pci -> the top MHz allowed, while a clock limit is on
+# Held for every clock write here and in heat.py: /api/power runs on a web
+# thread, heat ease on the fan loop, and both write the same card's files.
+write_lock = threading.RLock()
+prior = {}    # pci -> the perf level the card had before we wrote "manual"
+
+
+def remember_level(c):
+    """Call before writing "manual": keeps the level to give back afterwards."""
+    if c.get("perf_level") in ("auto", "high", "low"):
+        prior.setdefault(c["pci"], c["perf_level"])
+
+
+def prior_level(pci):
+    """The level to write when nothing holds the card at "manual" any more.
+    With perf-on-demand on, perf.py writes its own on its next cycle anyway."""
+    return prior.pop(pci, "auto")
 
 
 def _read(path):
@@ -79,6 +97,11 @@ def _pci(dev):
     return os.path.basename(dev)
 
 
+def _power(hw):
+    w = _num(os.path.join(hw, "power1_average"), 1e6)
+    return w if w is not None else _num(os.path.join(hw, "power1_input"), 1e6)   # 0.0 W is a reading
+
+
 def read_card(dev):
     hw = sorted(glob.glob(os.path.join(dev, "hwmon", "hwmon*")))
     if not hw:
@@ -93,7 +116,7 @@ def read_card(dev):
         "cap_min_w": _num(os.path.join(hw, "power1_cap_min"), 1e6),
         "cap_max_w": _num(os.path.join(hw, "power1_cap_max"), 1e6),
         "cap_default_w": _num(os.path.join(hw, "power1_cap_default"), 1e6),
-        "power_w": _num(os.path.join(hw, "power1_average"), 1e6) or _num(os.path.join(hw, "power1_input"), 1e6),
+        "power_w": _power(hw),
         "sclk_levels_mhz": [m for _, m, _ in dpm],
         "sclk_mhz": next((m for _, m, a in dpm if a), None),
         "mclk_mhz": next((m for _, m, a in parse_dpm(_read(os.path.join(dev, "pp_dpm_mclk"))) if a), None),
@@ -126,35 +149,75 @@ def public(c):
     return {k: v for k, v in c.items() if not k.startswith("_")}
 
 
+def clean(want):
+    """{"cap_w": W or None, "sclk_mhz": MHz or None} as numbers. None and ""
+    mean the card's default / no limit. Raises ValueError for anything else
+    that is not a positive number."""
+    out = {}
+    for key in ("cap_w", "sclk_mhz"):
+        v = want.get(key)
+        if v in (None, ""):
+            out[key] = None
+            continue
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            n = None
+        if n is None or isinstance(v, bool) or not math.isfinite(n) or n <= 0:
+            raise ValueError(f"{key} must be a positive number or null, got {v!r}")
+        out[key] = n if key == "cap_w" else int(n)
+    return out
+
+
 def _is_raise(c, want):
-    cap = want.get("cap_w") or c.get("cap_default_w")
+    """want: from clean()."""
+    cap = want["cap_w"] if want["cap_w"] is not None else c.get("cap_default_w")
     if cap is not None and c.get("cap_w") is not None and cap > c["cap_w"] + 0.5:
         return True
-    if want.get("sclk_mhz") is None:
-        return bool(c.get("sclk_limited"))
+    if want["sclk_mhz"] is None:
+        if c.get("sclk_limit_mhz") is not None:
+            return True
+        # "manual" with no limit of ours: heat ease's unpin stays whatever is
+        # asked here, so this changes nothing. Anyone else's: lifting it is a raise.
+        return c.get("perf_level") == "manual" and c["pci"] not in heat.held_cards()
     return c.get("sclk_limit_mhz") is not None and want["sclk_mhz"] > c["sclk_limit_mhz"]
 
 
 def _set_one(c, want):
-    cap = want.get("cap_w")
-    cap = float(cap) if cap not in (None, "") else c.get("cap_default_w")
+    """want: from clean()."""
+    with write_lock:
+        _set_one_locked(c, want)
+        level = heat.held.get(c["pci"])
+        if level and level > heat.MEM_TOP:  # the core mask above undid heat ease's clock steps
+            heat.apply_level(c["pci"], level)
+
+
+def _set_one_locked(c, want):
+    cap = want["cap_w"] if want["cap_w"] is not None else c.get("cap_default_w")
     if cap is not None:
         lo, hi = c.get("cap_min_w"), c.get("cap_max_w")
         if (lo is not None and cap < lo) or (hi is not None and cap > hi):
-            raise ValueError(f"{cap:.0f} W is outside what the card allows ({lo:.0f}-{hi:.0f} W)")
+            raise ValueError(f"{cap:.0f} W is outside what the card allows "
+                             f"({'?' if lo is None else f'{lo:.0f}'}-{'?' if hi is None else f'{hi:.0f}'} W)")
         _write(os.path.join(c["_hw"], "power1_cap"), str(int(cap * 1_000_000)))
-    mhz = want.get("sclk_mhz")
+    mhz = want["sclk_mhz"]
     dev = c["_dev"]
-    if mhz in (None, ""):
+    levels = c.get("sclk_levels_mhz") or []
+    if mhz is None:
         with _lock:
             was = limits.pop(c["pci"], None)
-        if was is not None or c.get("perf_level") == "manual":
-            _write(os.path.join(dev, "power_dpm_force_performance_level"), "auto")
+        if c["pci"] in heat.held_cards():
+            # Heat ease holds this card at "manual" with its own clock masks.
+            # "auto" would wipe them while it still counts the card as eased:
+            # give back only our core-clock limit, heat ease does the rest.
+            if was is not None and levels:
+                _write(os.path.join(dev, "pp_dpm_sclk"), " ".join(str(i) for i in range(len(levels))))
+        elif was is not None or c.get("perf_level") == "manual":
+            _write(os.path.join(dev, "power_dpm_force_performance_level"), prior_level(c["pci"]))
             perf.forget()  # perf-on-demand writes its own level again on its next cycle
         return
-    mhz = int(mhz)
-    levels = c.get("sclk_levels_mhz") or []
     keep = [i for i, m in enumerate(levels) if m <= mhz] or [0]
+    remember_level(c)
     _write(os.path.join(dev, "power_dpm_force_performance_level"), "manual")
     _write(os.path.join(dev, "pp_dpm_sclk"), " ".join(str(i) for i in keep))
     with _lock:
@@ -175,15 +238,20 @@ def apply(want, control_c=None, failsafe=False, log=ilo_fan.log):
         if not isinstance(w, dict):
             errors.append(f"{pci}: expected {{cap_w, sclk_mhz}}")
             continue
-        if (hot or failsafe) and _is_raise(c, w):
+        try:
+            ask = clean(w)
+        except ValueError as e:
+            errors.append(f"{c['card']}: {e}")
+            continue
+        if (hot or failsafe) and _is_raise(c, ask):
             why = "sensors lost (failsafe)" if failsafe else f"{control_c:.0f} C, guard {GUARD_C:.0f} C"
             errors.append(f"{c['card']}: raise refused, {why}")
             continue
         try:
-            _set_one(c, w)
+            _set_one(c, ask)
             applied[pci] = w
-            log(f"Power {c['card']}: cap {w.get('cap_w') or 'stock'}"
-                + (f", sclk <= {w['sclk_mhz']} MHz" if w.get("sclk_mhz") else ""))
+            log(f"Power {c['card']}: cap {ask['cap_w'] or 'stock'}"
+                + (f", sclk <= {ask['sclk_mhz']} MHz" if ask["sclk_mhz"] else ""))
         except (OSError, ValueError, TypeError) as e:
             errors.append(f"{c['card']}: {e}")
     return applied, errors

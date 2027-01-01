@@ -16,34 +16,20 @@ driven from the drive temperatures, in a 3D-printed hinged hanger. See
 
 ## Features
 
-- **1 s polling straight from sysfs** (`/sys/class/drm/card*/device/hwmon`):
+- **Sensors 10 times a second, straight from sysfs** (`/sys/class/drm/card*/device/hwmon`):
   edge, junction and HBM temperature, power and busy %. `rocm-smi` is the
   fallback.
 - **Curve (default):** the fan minimum comes straight from a 6-point curve
   on the hottest of junction and HBM + `mem_offset_c`. Up is at once; coming
   down uses the hold, pace and handoff below. A curve you saved earlier is
-  kept. *GPU fan control → Targets* switches to the experimental target mode
-  described next. Presets store the curve and the targets.
-- **Targets (experimental, `control_mode: "targets"`):** fan-bridge holds the hottest junction and the
-  hottest HBM at or under their targets (85 °C each by default) with the
-  least fan it can. MI50 junction throttles around 100-105 °C and HBM2 is
-  rated to about 95 °C, so 85 °C still leaves 10+ °C. Under target, iLO runs
-  the fans alone. A card's own limit (`temp*_crit`) always caps a target
-  5 °C under it.
-- **Smooth takeover (targets):** over target (or heading there fast, `predict_sec`),
-  the minimum goes up `raise_pct_per_c` per degree over, at most every
-  `raise_every_sec`. The first raise starts from what the fans are actually
-  running, so it never lands under iLO's own speed and does nothing. If the
-  temperature is already falling after a raise, it waits instead of adding
-  more. `emergency_over_c` over a target: 100 % at once.
-- **Settles instead of hunting (targets):** within `deadband_c` under target the speed
-  stays put, so a long load ends up on one speed. Under bursty work (a chat,
-  an agent loop) a speed that proved too low is remembered for
-  `remember_sec` after the work stops, so it doesn't saw between two speeds.
-- **Clean handoff:** once there's room it holds `hold_sec` (counted from the
-  last time it was over target), then steps down. Steps are 3x slower while
-  the GPUs are busy and come every `idle_step_down_sec` once nothing is
-  loaded, or there's no work and it's 2 x `deadband_c` under target. As soon
+  kept. A rising temperature is followed `predict_sec` ahead, by at most
+  `max_step_pct` above the curve. This is the only mode: the older target mode
+  was removed, and a saved `control_mode: "targets"` loads as `curve`. The
+  target keys (`target_c`, `hbm_target_c`, `deadband_c`) are still stored in
+  presets but no longer drive the fans.
+- **Clean handoff:** once the curve asks for less it holds `hold_sec`, then
+  steps down. Steps are 3x slower while the GPUs are busy and come every
+  `idle_step_down_sec` once nothing is loaded. As soon
   as the next step would be at or below what iLO runs on its own, control
   goes back to iLO.
 - **Sees models load (optional):** with `argos_url` set, fan-bridge reads
@@ -51,11 +37,12 @@ driven from the drive temperatures, in a 3D-printed hinged hanger. See
   models loading, requests queued. Running, loading or queued counts as
   busy; nothing loaded on these cards counts as idle. See
   [Argos](#argos-optional).
-- **Fast reads:** GPU sensors every `poll_sec` (0.5 s; sysfs reads take
+- **Fast reads:** GPU sensors every `poll_sec` (0.1 s; sysfs reads take
   ~1 ms). iLO writes run on their own thread, so a slow iLO (0.3-2 s per
   PATCH) never delays the next read, and only the newest value is sent.
-- **Presets:** Quiet (90/88 °C), Balanced (85/85), Performance (78/80, 30 %
-  while busy), Max cooling (70/72, 60 % while busy), plus your own. One click
+- **Presets:** Quiet, Balanced, Performance (30 % while busy) and Max cooling
+  (60 % while busy), each with its own curve and step-down timing, plus your
+  own. One click
   to switch; editing a preset's values shows "Custom".
 - **Live dashboard** at `:5000`: status, per-fan bars, 15-minute temperature
   and fan history with the target, per-GPU sensors against their targets
@@ -79,7 +66,14 @@ driven from the drive temperatures, in a 3D-printed hinged hanger. See
   took the card out); on start it
   reads the minimum iLO already has and holds/steps it down normally; settings
   are validated and written atomically; the Docker healthcheck fails if the
-  loop stops polling. Without iLO credentials it runs in dry-run mode.
+  loop stops polling. If the loop finishes no pass for 20 s (a sensor read
+  hung in the driver, or a crash on every pass), a watchdog sets iLO to
+  `failsafe_fan_pct` or the current minimum, whichever is higher, and the loop
+  steps down from there when it is back. When fan-bridge is stopped (`docker
+  stop`, a rebuild) it leaves iLO at that same minimum, unless paused, so the
+  chassis fans run faster until it is started again. A failed clock write
+  (read-only `/gpu` mount) is retried after a wait, not on every poll.
+  Without iLO credentials it runs in dry-run mode.
 
 ## How the fan control works
 
@@ -138,24 +132,21 @@ re-reads it every cycle. Main keys:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `control_mode` | `curve` | `curve` or `targets` (experimental) |
+| `control_mode` | `curve` | always `curve`; the target mode was removed |
 | `thresholds` / `mem_offset_c` | 6-point curve / 11 | curve mode: `[temp_c, fan_pct]` points, and how much hotter HBM counts |
-| `target_c` / `hbm_target_c` | 85 / 85 | hottest junction / HBM is held at or under this (°C) |
-| `deadband_c` | 5 | this far under target before stepping down |
-| `emergency_over_c` | 8 | this far over a target: 100 % |
-| `raise_pct_per_c` / `raise_every_sec` | 2.5 / 5 | how fast it goes up |
+| `target_c` / `hbm_target_c` / `deadband_c` | 85 / 85 / 5 | kept in presets from the removed target mode; not used by the curve |
+| `max_step_pct` | 10 | the most the look-ahead may add above the curve |
 | `predict_sec` | 3 | look ahead along a rising temperature (0 = off) |
-| `hold_sec` | 45 | after the last time over target, before stepping down |
+| `hold_sec` | 45 | wait this long after the curve last asked for this speed or more, before stepping down |
 | `step_down_sec` / `step_down_pct` | 20 / 5 | how fast it comes down (3x slower while busy) |
-| `idle_step_down_sec` | 5 | step interval with nothing loaded, or no work and well under target |
-| `remember_sec` | 60 | how long a speed that proved too low is kept after work stops |
+| `idle_step_down_sec` | 5 | step interval with nothing loaded |
 | `load_power_w` / `load_busy_pct` | 100 / 50 | what counts as busy, per GPU |
 | `busy_floor_pct` | 0 | minimum while busy, to spin up before the heat (0 = off) |
-| `argos_url` / `argos_cards` / `argos_models` / `argos_poll_sec` | "" / "" / "" / 2 | see [Argos](#argos-optional) |
+| `argos_url` / `argos_cards` / `argos_models` / `argos_poll_sec` | "" / "" / "" / 0.5 | see [Argos](#argos-optional) |
 | `ilo_baseline_pct` | 0 | what iLO runs on its own (0 = learn it) |
 | `min_fan_pct` | 0 | idle minimum (0 = iLO fully in control) |
-| `quantize_pct` | 5 | round targets up to this step |
-| `poll_sec` / `ilo_poll_sec` | 0.5 / 5 | GPU and iLO read intervals |
+| `quantize_pct` | 5 | round the fan minimum up to this step |
+| `poll_sec` / `ilo_poll_sec` | 0.1 / 5 | GPU and iLO read intervals |
 | `failsafe_fan_pct` / `failsafe_after_polls` | 60 / 5 | minimum when sensors vanish |
 | `perf_control` | false | perf on demand on/off |
 | `perf_idle_sec` | 600 | idle time before `auto` |
@@ -264,7 +255,7 @@ scrape_configs:
   - job_name: fan-bridge
     scrape_interval: 15s
     static_configs:
-      - targets: ["192.168.20.5:5000"]
+      - targets: ["<host>:5000"]
 ```
 
 | Metric | Labels | Meaning |
@@ -315,6 +306,7 @@ FAN_BRIDGE_TOKEN=<openssl rand -hex 24>
 FAN_BRIDGE_POWER_TOKEN=<another one; the same value in Argos -> Profiles -> Power>
 JBOD_TOKEN=<API_TOKEN from the ESP32's secrets.h>
 FAN_BIND=0.0.0.0   # or 127.0.0.1 / this host's LAN address
+FAN_ALLOWED_HOSTS= # only if you open the page by a full domain name and set no token, e.g. fans.example.com
 ```
 
 - Settings, presets, the JBOD self-test and `POST /api/power` then need an
@@ -430,8 +422,8 @@ back once the card is 4 C or more under. Work keeps running, only slower. Put
 
 ## Thermal guard (optional)
 
-A last line of defence behind the fans, off by default. The fans go to 100 % at
-`target_c + emergency_over_c` (93 °C by default) first; the guard sits above that. When any GPU's
+A last line of defence behind the fans, off by default. The fans reach 100 % at the
+top of the curve (96 °C on the default curve) first; the guard sits above that. When any GPU's
 junction temperature reaches `guard_limit_c` (default 100 °C; HBM: `guard_memory_c`, 93), `guard.py`
 restarts (or stops) the containers in `guard_containers`, so a runaway
 inference job is cut off even if the fans cannot keep up. Restart suits
@@ -454,7 +446,7 @@ has cooled.
 | Setting | Default | Meaning |
 |---|---|---|
 | `guard_enabled` | `false` | Turn the guard on |
-| `guard_limit_c` | `100` | Junction temperature that trips it (60–110) |
+| `guard_limit_c` | `100` | Junction temperature that trips it (80–110) |
 | `guard_rise_c` | `3` | Also trips this close under the limit when the junction rose this much in 1 s (0 = off) |
 | `guard_cooldown_sec` | `60` | Shortest time between two trips |
 | `guard_action` | `restart` | `restart` or `stop` |
@@ -469,7 +461,9 @@ Set them on the dashboard (*Behaviour → Thermal guard*) or with `POST /api/set
 - Temperatures show in °F by default; the °F/°C button in the header switches.
   Internally (sensors, settings.json, curves, API) everything is Celsius.
 
-- Tests: `python3 -m pytest tests`.
+- Tests: `pip install -r requirements-dev.txt`, then `python3 -m pytest tests`.
+- Python packages are pinned in `requirements.txt`; the image is built on
+  `rocm/rocm-terminal:6.4` (Python 3.10).
 
 - Logs: `docker logs -f fan-bridge`, or the Log card on the dashboard.
 - If a different iLO/firmware rejects the PATCH (`PropertyNotWritable`),

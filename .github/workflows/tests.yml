@@ -1,0 +1,17 @@
+name: tests
+on:
+  push:
+    branches: [ILO-AMD]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  pytest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"   # what the image's base ships
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest tests -q

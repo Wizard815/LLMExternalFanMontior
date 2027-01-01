@@ -40,6 +40,7 @@ Latency: sensors are read from sysfs (~1 ms) every poll_sec. iLO PATCHes
 sensor read; only the newest requested value is ever sent.
 """
 
+import atexit
 import collections
 import os
 import queue
@@ -64,6 +65,8 @@ _lock = threading.Lock()
 _MAX_LOG_LINES = 200
 HISTORY_LEN = 900          # one point per second -> 15 min
 PUSH_RETRY_SEC = 5         # back off after a failed PATCH
+FAIL_LOG_EVERY_SEC = 60    # a failure that repeats is logged this often
+STUCK_SEC = 20             # no finished pass of the control loop for this long: it is stuck
 TREND_WINDOW_SEC = 4       # rise rate is a least-squares slope over this window
 RISING_C_PER_S = 0.15      # above this the fans never step down
 FALLING_C_PER_S = 0.1      # falling this fast after a raise: give it time before adding more
@@ -266,7 +269,17 @@ class LostCards:
 
     def update(self, gpus: list, s: dict) -> list:
         """-> names of the cards missed for failsafe_after_polls polls or more."""
-        here = {g.get("pci") or g.get("card"): g.get("card") for g in gpus}
+        # The rocm-smi fallback gives no PCI address. Such a reading is the card
+        # already known under that name, not a new one: otherwise one fallback
+        # poll left a "card1" entry that sysfs (which keys by PCI) never fed
+        # again, and the failsafe stayed on until a restart.
+        names = {v[0]: key for key, v in self.seen.items()}
+        here = {}
+        for g in gpus:
+            pci, card = g.get("pci"), g.get("card")
+            if pci and card in self.seen and card != pci:
+                del self.seen[card]       # known by name only until now
+            here[pci or names.get(card) or card] = card
         for key, name in here.items():
             self.seen[key] = [name, 0]
         for key, v in self.seen.items():
@@ -620,6 +633,99 @@ def _make_ilo():
         return None
 
 
+_workers = {}
+
+
+def _helpers(ilo):
+    """The iLO writer, the GPU fan sender and the nvidia-smi reader, each on its
+    own thread, started once. run_forever is restarted after a crash; making new
+    ones each time left the old threads running: a second sender on the same
+    serial port, and one more nvidia-smi a second per crash."""
+    if not _workers:
+        writer, gfans, nv_reader = IloWriter(ilo), gpufans.GpuFans(), nvcool.Reader()
+        for name, fn, args in (("ilo-writer", writer.run, ()), ("gpu-fans", gfans.run, ()),
+                               ("nvidia-smi", nv_reader.run, (lambda: config.load()["nv_enabled"],))):
+            threading.Thread(target=_supervise, args=(fn, *args), daemon=True, name=name).start()
+        _workers.update(writer=writer, gfans=gfans, nv_reader=nv_reader)
+    writer = _workers["writer"]
+    for q in (writer.results, _workers["gfans"].results):     # answers to the run that crashed
+        while True:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                break
+    return writer, _workers["gfans"], _workers["nv_reader"]
+
+
+class Watchdog:
+    """Raises iLO's fan minimum itself when the control loop stops finishing
+    passes. The loop can stand still without crashing (a sensor read that
+    hangs in the driver when a card hangs), or crash on every pass. The duct
+    fans' ESP32 then fails safe on its own, because its keep-alives stop. iLO
+    has no such timeout: it would hold whatever minimum it was last given,
+    possibly none, and it cannot see the GPU temperatures."""
+
+    def __init__(self, ilo=None, clock=time.monotonic):
+        self.ilo, self.clock = ilo, clock
+        self.beat = clock()
+        self.tripped = False       # the loop is stuck (said once)
+        self.forced = None         # the minimum this put on iLO
+
+    def feed(self) -> None:
+        """Called by the loop at the end of every pass."""
+        self.beat = self.clock()
+        if self.tripped:
+            self.tripped = False
+            _log("The control loop is running again.")
+
+    def take(self):
+        """-> the minimum this put on iLO while the loop stood still, once (else None)."""
+        forced, self.forced = self.forced, None
+        return forced
+
+    def check(self) -> None:
+        s = config.load()
+        stuck = self.clock() - self.beat
+        if stuck < max(STUCK_SEC, 10 * s["poll_sec"]):
+            return
+        with _lock:
+            known = max(state.get("ilo_want_pct") or 0, state.get("floor_pct") or 0)
+        pct = max(s["failsafe_fan_pct"], known)
+        if not self.tripped:
+            self.tripped = True
+            _log(f"The control loop has not finished a pass for {stuck:.0f}s"
+                 + (f": setting iLO's fan minimum to {pct}%." if self.ilo is not None else "."))
+            _set(phase="failsafe", last_error=f"Control loop stuck for {stuck:.0f}s.")
+        if self.ilo is not None and self.forced != pct and self.ilo.set_fan_floor_pct(pct):
+            self.forced = pct      # a failed PATCH is tried again on the next check
+
+    def run(self) -> None:
+        while True:
+            time.sleep(2)
+            self.check()
+
+
+def _on_exit(ilo) -> None:
+    """fan-bridge is stopping (docker stop, a rebuild): from here on nobody
+    watches the GPU temperatures, so leave iLO at the failsafe minimum or what
+    it has, whichever is higher. The next start finds it and steps down as
+    usual. Not when paused: then the owner has the fans."""
+    try:
+        s = config.load()
+        if s["paused"]:
+            return
+        with _lock:
+            known = max(state.get("ilo_want_pct") or 0, state.get("floor_pct") or 0)
+        pct = max(s["failsafe_fan_pct"], known)
+        if ilo.set_fan_floor_pct(pct):
+            ilo_fan.log(f"Stopping: iLO's fan minimum left at {pct}%.")
+    except Exception as e:
+        ilo_fan.log(f"Stopping: could not set iLO's fan minimum ({e}).")
+
+
+_watchdog = Watchdog()             # fed by the loop; its thread starts in start_background_thread
+
+
 def run_forever(ilo) -> None:
     ctl = FloorController()
     fan_cap = FanCap()
@@ -628,14 +734,10 @@ def run_forever(ilo) -> None:
     tguard = thermal_guard.Guard(background=True)
     heat_ctl = heat.HeatEase()
     heat_state = {}
-    writer = IloWriter(ilo)
-    threading.Thread(target=_supervise, args=(writer.run,), daemon=True, name="ilo-writer").start()
-    gfans = gpufans.GpuFans()
-    threading.Thread(target=_supervise, args=(gfans.run,), daemon=True, name="gpu-fans").start()
+    writer, gfans, nv_reader = _helpers(ilo)
     asst = assist.Assist()
-    nv_reader, nv_cool = nvcool.Reader(), nvcool.Cooler()
-    threading.Thread(target=_supervise, args=(nv_reader.run, lambda: config.load()["nv_enabled"]),
-                     daemon=True, name="nvidia-smi").start()
+    nv_cool = nvcool.Cooler()
+    ilo_fails, ilo_fail_log_ts = 0, 0.0   # PATCHes failed in a row, and when that was last logged
     ilo_applied = None          # what iLO last accepted (curve floor, or the assist's with tiers on)
     gpu_pending = None          # (floor, pcts) asked of the GPU fans, not yet answered
     gpu_pcts = None             # per-channel speeds the GPU fans' ESP32 last accepted
@@ -676,8 +778,18 @@ def run_forever(ilo) -> None:
             if r["pct"] == pending:
                 pending = None
             if not r["ok"]:
-                _log(f"Setting fan minimum to {r['pct']}% failed; retrying in {PUSH_RETRY_SEC}s.")
+                # Retried every PUSH_RETRY_SEC for as long as iLO is away: say so
+                # at once, then once a minute, not 17,000 fsynced lines a day.
+                ilo_fails += 1
+                if now - ilo_fail_log_ts >= FAIL_LOG_EVERY_SEC:
+                    ilo_fail_log_ts = now
+                    _log(f"Setting fan minimum to {r['pct']}% failed"
+                         + (f" ({ilo_fails} times in a row)" if ilo_fails > 1 else "")
+                         + f"; retrying every {PUSH_RETRY_SEC}s.")
                 continue
+            if ilo_fails:
+                _log(f"iLO takes the fan minimum again (after {ilo_fails} failed tries).")
+                ilo_fails, ilo_fail_log_ts = 0, 0.0
             prev_ilo, ilo_applied = ilo_applied, r["pct"]
             if r["main"] and r["pct"] == ctl.floor and prev_ilo != ctl.floor:
                 _log(f"iLO follows the curve: fan minimum {r['pct']}%.")
@@ -735,6 +847,15 @@ def run_forever(ilo) -> None:
             else:
                 _log(f"GPU fans \u2193 {max(r['pct'], gpufans.floor_pct(s))}%.")
 
+        forced = _watchdog.take()
+        if forced is not None:
+            # The watchdog raised iLO while this loop stood still: that is what
+            # iLO has now. With the chassis fans on the curve, come down from
+            # there with the usual hold and steps instead of dropping at once.
+            ilo_applied, pending = forced, None
+            if not was_tiers:
+                ctl.adopt(max(ctl.floor or 0, forced), now)
+
         if s["paused"]:
             if last_phase != "paused":
                 _log("Paused. The fan minimum is left where it is.")
@@ -744,7 +865,14 @@ def run_forever(ilo) -> None:
             # temperature, so its backup-fan and full-speed points still work.
             paused_gpus = ilo_fan.get_gpu_sensors()
             gfans.heat(curve_temp(paused_gpus, s["mem_offset_c"]).get("temp"))
-            _set(gpus=paused_gpus, phase="paused", countdown_sec=0, last_poll_ts=now)
+            # Pause leaves the fans where they are, which is when the last line
+            # of defence matters most: the guard (if switched on) still watches.
+            try:
+                tguard.check(paused_gpus, s, now, _log)
+            except Exception as e:
+                _log(f"Thermal guard error: {e}")
+            _set(gpus=paused_gpus, phase="paused", countdown_sec=0, last_poll_ts=now, **tguard.state(s))
+            _watchdog.feed()
             time.sleep(s["poll_sec"])
             continue
 
@@ -802,6 +930,7 @@ def run_forever(ilo) -> None:
                 _log(err)
             if no_temps < s["failsafe_after_polls"]:
                 _set(gpus=gpus, last_poll_ts=now, last_error=err)
+                _watchdog.feed()
                 time.sleep(s["poll_sec"])
                 continue
             # Failsafe: at least failsafe_fan_pct. When the sensors come back the
@@ -977,6 +1106,7 @@ def run_forever(ilo) -> None:
                 last_error=(f"No readings from {', '.join(lost)}." if lost
                             else None if temp is not None else state["last_error"]),
             )
+        _watchdog.feed()
         time.sleep(s["poll_sec"])
 
 
@@ -1025,6 +1155,10 @@ def start_background_thread() -> threading.Thread:
     t.start()
     if ilo is not None:
         threading.Thread(target=_supervise, args=(_ilo_poller, ilo), daemon=True, name="ilo-poller").start()
+        atexit.register(_on_exit, ilo)
+    _watchdog.ilo = ilo
+    _watchdog.feed()
+    threading.Thread(target=_supervise, args=(_watchdog.run,), daemon=True, name="watchdog").start()
     threading.Thread(target=_supervise, args=(jbod.run_forever, _log), daemon=True, name="jbod").start()
     threading.Thread(target=_supervise, args=(models.run_forever, _log), daemon=True, name="argos").start()
     mclk.start_thread(_log)

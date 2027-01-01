@@ -66,8 +66,11 @@ def _docker(method: str, path: str, timeout: float = 30):
 
 class Guard:
     def __init__(self, docker=None, background=False):
+        """background: do the Docker calls on their own thread, so a hung
+        container cannot stop the fan loop while a card is at its limit."""
         self._docker = docker or _docker
-        self.background = background   # the fan loop must not wait on Docker
+        self.background = background
+        self._acting = False
         self.last_trip_ts = 0.0
         self.armed = True            # re-armed once every card is back below the limit
         self.trips = 0
@@ -112,7 +115,7 @@ class Guard:
                 found.add(n.lstrip("/"))
         return [n for n in names if n in found]
 
-    def _act(self, names: list, action: str) -> list:
+    def _hit(self, names: list, action: str) -> list:
         """All at once and with no grace period (t=0 kills at once): at the
         limit the load has to be gone before the card drops off the bus."""
         done, errors = [], []
@@ -160,19 +163,24 @@ class Guard:
             self.last_result = f"{cards}: would {action} {', '.join(names)} (GUARD_DOCKER_URL not set)"
             log(f"Thermal guard: {self.last_result}.")
             return
-        args = (names, action, cards, s, log)
         if self.background:
-            self.last_result = f"{cards}: {action} sent to {', '.join(names)}"
-            threading.Thread(target=self._fire, args=args, daemon=True, name="thermal-guard").start()
-        else:
-            self._fire(*args)
+            if self._acting:               # the last trip's calls are still running
+                return
+            self._acting = True
+            self.last_result = f"{cards}: {action} {', '.join(names)} in progress"
+            threading.Thread(target=self._act, args=(cards, list(names), action, s, log),
+                             daemon=True, name="thermal-guard").start()
+            return
+        self._act(cards, names, action, s, log)
 
-    def _fire(self, names: list, action: str, cards: str, s: dict, log) -> None:
+    def _act(self, cards: str, names: list, action: str, s: dict, log) -> None:
         try:
             targets = self._running(names)
-            done = self._act(targets, action)
+            done = self._hit(targets, action)
             self.last_result = (f"{cards} (limits {s['guard_limit_c']:.0f}C junction / {s.get('guard_memory_c') or '-'}C HBM): {action} "
                                 f"{', '.join(done) if done else 'nothing (none of ' + ', '.join(names) + ' running)'}")
         except (urllib.error.URLError, OSError, ValueError) as e:
             self.last_result = f"{cards}: {action} failed: {e}"[:300]
+        finally:
+            self._acting = False
         log(f"Thermal guard: {self.last_result}.")

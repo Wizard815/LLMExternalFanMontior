@@ -72,3 +72,21 @@ def test_settings_are_off_by_default_and_kept_in_order():
     assert config.DEFAULTS["nv_enabled"] is False
     d = {**config.DEFAULTS, "nv_start_c": 80, "nv_full_c": 70}
     assert config._fix_order(d)["nv_full_c"] == 81
+
+
+def test_parse_keeps_a_card_whose_name_has_a_comma():
+    fields = ["name", "temperature.gpu", "power.draw", "utilization.gpu"]
+    got = nvcool.parse("Tesla P4, rev 2, 51, 25.3, 3\n", fields)
+    assert got == [{"name": "Tesla P4, rev 2", "temp_c": 51.0, "power_w": 25.3, "busy_pct": 3.0}]
+    assert nvcool.parse("Tesla P4, 51, 25.3, 3\n", fields)[0]["name"] == "Tesla P4"
+
+
+def test_lost_readings_while_working_hold_then_step_down_not_drop():
+    c = nvcool.Cooler()
+    assert run(c, card(temp=88, power=50, busy=90), 0, 30) == 100
+    assert c.decide([], 31, 30.0, S) == 100                # nvidia-smi hung: not straight to 0
+    assert "no NVIDIA reading" in c.why
+    assert run(c, [], 31, 110) == 100                      # held nv_hold_sec after the last work
+    assert 0 < run(c, [], 141, 60) < 100                   # then down a step at a time
+    assert run(c, [], 201, 400) == 0
+    assert c.decide([], 31, 700.0, S) == 0
