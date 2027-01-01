@@ -21,6 +21,7 @@ not trip again until the card has dropped below the limit (no restart loops).
 import json
 import os
 import re
+import threading
 import urllib.error
 import urllib.request
 
@@ -62,8 +63,13 @@ def _docker(method: str, path: str, timeout: float = 30):
 
 
 class Guard:
-    def __init__(self, docker=None):
+    def __init__(self, docker=None, background=False):
+        """background: do the Docker calls on their own thread. A restart waits
+        for the container to stop (t=10, up to 30 s each), and the fan loop
+        must not stand still that long while a card is at its limit."""
         self._docker = docker or _docker
+        self.background = background
+        self._acting = False
         self.last_trip_ts = 0.0
         self.armed = True            # re-armed once every card is back below the limit
         self.trips = 0
@@ -113,6 +119,17 @@ class Guard:
             self.last_result = f"{cards}: would {action} {', '.join(names)} (GUARD_DOCKER_URL not set)"
             log(f"Thermal guard: {self.last_result}.")
             return
+        if self.background:
+            if self._acting:               # the last trip's calls are still running
+                return
+            self._acting = True
+            self.last_result = f"{cards}: {action} {', '.join(names)} in progress"
+            threading.Thread(target=self._act, args=(cards, list(names), action, s, log),
+                             daemon=True, name="thermal-guard").start()
+            return
+        self._act(cards, names, action, s, log)
+
+    def _act(self, cards: str, names: list, action: str, s: dict, log) -> None:
         try:
             targets = self._running(names)
             done = []
@@ -127,4 +144,6 @@ class Guard:
                                 f"{', '.join(done) if done else 'nothing (none of ' + ', '.join(names) + ' running)'}")
         except (urllib.error.URLError, OSError, ValueError) as e:
             self.last_result = f"{cards}: {action} failed: {e}"[:300]
+        finally:
+            self._acting = False
         log(f"Thermal guard: {self.last_result}.")

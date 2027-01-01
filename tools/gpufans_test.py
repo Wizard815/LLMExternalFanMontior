@@ -63,7 +63,15 @@ def main(argv=None, link=None) -> int:
     print(f"Opening {a.port} (the board resets: fans 100 % for ~2 s)...")
     st = link.command("STATUS")
     print(f"1. Firmware {st.get('fw')}, link {st.get('link')}, mode {st.get('mode')}")
-    fw = tuple(int(x) for x in str(st.get("fw", "0")).split(".")[:2])
+    try:
+        fw = tuple(int(x) for x in str(st.get("fw", "0")).split(".")[:2])
+    except ValueError:
+        # mi50-duo (two fans in one duct) answers "mi50-duo-2.0": it has no
+        # self-test and one PWM fan, so these steps do not fit it.
+        print(f"   This test is for the jbod-fans firmware (1.4.0+), not {st.get('fw')!r}.\n"
+              "   For mi50-duo follow docs/gpu-fans/TWO-FAN-RELAY.md.")
+        link.close()
+        return 2
     check(fw >= (1, 4), "firmware 1.4.0 or newer")
     if fw >= (1, 5):                                   # 1.5.0 stores which channels have a fan
         st = link.command(f"FANS {wired}")

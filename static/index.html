@@ -277,6 +277,10 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const fmt = (v, d = 0) => v == null ? '--' : Number(v).toFixed(d);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let S = null, ST = null, JB = null, hist = [], lastHistTs = 0, dragging = null;
+// The server's clock, not this browser's: history and "last poll" times come from the server, and a
+// phone or PC whose clock is off by minutes drew the charts shifted or empty and showed a stale poll.
+let skew = 0;
+const srvNow = () => Date.now() / 1000 - skew;
 const DEFAULT_CURVE = [[60,15],[70,25],[78,35],[84,50],[90,70],[96,100]];
 const DUCT_CURVE = [[50,30],[60,45],[68,70],[74,85],[80,100],[95,100]];
 const T_MIN = 30, T_MAX = 110;
@@ -501,7 +505,7 @@ function renderStatus() {
   if (st.phase === 'ramp' && st.countdown_sec) label += ` · next step ${st.countdown_sec}s`;
   if (st.dry_run) label += ' (dry run, no iLO)';
   $('phaseText').textContent = label; $('phaseDot').className = 'dot ' + cls;
-  const age = st.last_poll_ts ? Date.now() / 1000 - st.last_poll_ts : null;
+  const age = st.last_poll_ts ? srvNow() - st.last_poll_ts : null;
   $('ago').textContent = age == null ? '' : age > 10 ? `last poll ${Math.round(age)}s ago` : '';
 
   renderDuct(st);
@@ -580,7 +584,7 @@ function timeChart(svg, tip, W0, H, series, yMin, yMax, yUnit, yTicks) {
   const W = svg.clientWidth || W0; svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const padL = 34, padR = 12, padT = 8, padB = 22, pw = W - padL - padR, ph = H - padT - padB;
   svg.innerHTML = '';
-  const now = Date.now() / 1000, t0 = now - 900;
+  const now = srvNow(), t0 = now - 900;
   const x = t => padL + (t - t0) / 900 * pw, y = v => padT + (1 - (clamp(v, yMin, yMax) - yMin) / (yMax - yMin)) * ph;
   for (const v of yTicks) {
     el('line', {x1: padL, x2: W - padR, y1: y(v), y2: y(v), stroke: 'var(--grid)'}, svg);
@@ -805,10 +809,11 @@ async function tick() {
   try {
     const j = await api('/api/state');
     ST = j.state; JB = j.jbod;
+    if (j.now) skew = Date.now() / 1000 - j.now;
     if (dragging === null) S = j.settings;
     const h = await api('/api/history?since=' + lastHistTs);
     if (h.history.length) { hist.push(...h.history); lastHistTs = hist[hist.length - 1][0]; }
-    const cut = Date.now() / 1000 - 900; while (hist.length && hist[0][0] < cut) hist.shift();
+    const cut = srvNow() - 900; while (hist.length && hist[0][0] < cut) hist.shift();
     fillSettings(); renderPresets(); renderStatus(); renderJbod(); renderCharts(); renderMode(); if (dragging === null && true) renderCurve();
   } catch (e) {
     $('phaseText').textContent = 'Dashboard lost connection'; $('phaseDot').className = 'dot crit';

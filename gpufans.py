@@ -7,6 +7,8 @@ fan curve drives these fans and iLO's chassis fans become the assist.
 Fail-safe, twice over:
 - every send carries ttl and fs: if the ESP32 stops hearing from fan-bridge
   for ttl seconds it runs the fans at gpu_fans_failsafe_pct (100) by itself
+- the keep-alive stops when the control loop has said nothing for ttl seconds
+  (stuck or crashed), so it cannot hold an old speed and temperature there
 - while the ESP32 can't be reached the loop drops the tiers and drives iLO
   from the curve again, as if assist were off
 
@@ -29,6 +31,7 @@ fs=.. t=.." lines at 115200 baud and reads one JSON line back. No token over
 USB. The port stays open: opening it resets most DevKits (100 % for ~2 s).
 """
 
+import http.client
 import json
 import os
 import select
@@ -168,7 +171,11 @@ class SerialLink:
             if self.fd is None:
                 self.fd = self.opener(self.path)
                 self.buf = b""
-            os.write(self.fd, (line + "\n").encode())
+            data = (line + "\n").encode()
+            if os.write(self.fd, data) != len(data):
+                # The port's buffer is full (the board is not reading). Half a
+                # line would run into the next one and be read as one command.
+                raise OSError(f"{self.path} took only part of the command")
             end = time.time() + timeout
             while True:
                 while b"\n" in self.buf:
@@ -196,6 +203,14 @@ class SerialLink:
 _links = {}
 
 
+def close_links(keep: str = None) -> None:
+    """Let go of every serial port but keep (the one in use). A port that was
+    saved earlier and then changed or blanked would stay open for good, and
+    the bench test (tools/gpufans_test.py) needs fan-bridge off the port."""
+    for host in [h for h in _links if h != keep]:
+        _links.pop(host).close()
+
+
 def fans_arg(s: dict) -> str:
     """gpu_fans_fitted as the firmware's fans= key ("1" or "1,2"); 1.5.0+ stores it
     and stops driving or judging empty channels. Older firmware ignores it."""
@@ -221,6 +236,7 @@ def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.
     """pct: one speed for all fans, or a list (one per fan): then pct= is the
     highest (older firmware) and pcts= carries each fan's own. host is an
     address (HTTP) or a serial port (/dev/..., USB)."""
+    close_links(host if is_serial(host) else None)
     if is_serial(host):
         link = _links.get(host)
         if link is None:
@@ -252,6 +268,7 @@ class GpuFans:
         self._want = None          # (pct, pcts, detect_ts, temp)
         self._temp = None          # newest card temperature
         self._sent_temp = None     # the one in the last SET
+        self._fed = 0.0            # when the control loop last spoke (monotonic)
         self._cv = threading.Condition()
         self.fails = 0
         self.stalled = []          # fitted channels (1-based) the ESP32 calls stalled
@@ -274,6 +291,7 @@ class GpuFans:
         with self._cv:
             self._want = (int(pct), pcts, detect_ts, temp)
             self._temp = temp
+            self._fed = time.monotonic()
             self._cv.notify()
 
     def heat(self, temp) -> None:
@@ -281,6 +299,7 @@ class GpuFans:
         the card heats, and the ESP32 may switch a fan on temperature alone."""
         with self._cv:
             self._temp = temp
+            self._fed = time.monotonic()
             if temp is not None and self._sent_temp is not None and abs(temp - self._sent_temp) >= 2:
                 self._cv.notify()
 
@@ -300,11 +319,12 @@ class GpuFans:
             s = config.load()      # the port may have been saved while we waited
             if not self.configured(s):
                 self.fails, self.error, self.stalled = 0, None, []
+                close_links()
                 continue
             if want is not None:
                 last = want
-            if last is None:
-                continue
+            if last is None or time.monotonic() - self._fed > s["gpu_fans_ttl_sec"]:
+                continue           # no loop behind it: stay quiet, the ESP32 fails safe
             pct, pcts, detect_ts, _ = last
             temp = self._sent_temp = self._temp
             t0 = time.time()
@@ -314,12 +334,16 @@ class GpuFans:
                 self.esp = self.sender(host, wire_pcts(pcts, s),
                                        int(s["gpu_fans_ttl_sec"]), s["gpu_fans_failsafe_pct"], temp,
                                        fans=fans_arg(s), **more)
+                if not isinstance(self.esp, dict):
+                    raise ValueError(f"unexpected answer: {str(self.esp)[:80]}")
                 ok, self.fails = True, 0
                 flags = self.esp.get("stalled") or []
                 self.stalled = [i + 1 for i in sorted(fitted(s)) if i < len(flags) and flags[i]]
                 self.error = f"fan {', '.join(map(str, self.stalled))} stalled" if self.stalled else None
-            except (OSError, urllib.error.URLError, ValueError) as e:
-                ok, self.error = False, str(getattr(e, "reason", e))[:200]
+            except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError) as e:
+                # HTTPException: a cut-off or garbled HTTP answer. Left uncaught it
+                # ended this thread, and the restart forgot the speed to keep alive.
+                ok, self.error = False, (str(getattr(e, "reason", e)) or type(e).__name__)[:200]
                 self.fails += 1
             t1 = time.time()
             self.ts = t1

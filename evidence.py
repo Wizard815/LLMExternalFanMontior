@@ -135,6 +135,12 @@ def _writer():
             if time.time() - last_house > 3600:
                 last_house = time.time()
                 import config
+                # A past day's file may still be open here (no event since
+                # midnight): close it first, so its last lines are in the file
+                # that gets gzipped and nothing is written to it afterwards.
+                today = _day(time.time())
+                for k in [k for k, fh in files.items() if today not in os.path.basename(fh.name)]:
+                    files.pop(k).close()
                 housekeep(config.load().get("evidence_keep_days", 30))
         except Exception:
             time.sleep(5)
