@@ -334,7 +334,7 @@ const FIELDS = [
     ['heat_relax_junction_c', 'Relax: junction <', 'temp'], ['heat_relax_memory_c', 'and HBM <', 'temp'], ['heat_relax_sec', 'Relax after', 's'],
     ['heat_core_c', 'Core down: junction ≥', 'temp'], ['heat_core_step_sec', 'one state every', 's'], ['heat_core_max_steps', 'at most', 'states']]],
   ['Thermal guard (optional)', 'Last line behind the fans: at this junction temperature it restarts (or stops) the listed containers once per overheat, e.g. quartz, llaminar, maya. Needs the restart-only fan-bridge-docker-proxy; without it, it only logs what it would do.', [
-    ['guard_enabled', 'Enabled', 'bool'], ['guard_limit_c', 'Trip at junction', 'temp'], ['guard_memory_c', 'or HBM at', 'temp'], ['guard_cooldown_sec', 'At most every', 's'],
+    ['guard_enabled', 'Enabled', 'bool'], ['guard_limit_c', 'Trip at junction', 'temp'], ['guard_rise_c', 'Early if rising this much in 1 s (°C, 0 = off)', ''], ['guard_memory_c', 'or HBM at', 'temp'], ['guard_cooldown_sec', 'At most every', 's'],
     ['guard_action', 'Action', 'select:restart,stop'], ['guard_containers', 'Containers', 'text']]],
   ['Argos (optional)', 'Address of Argos (or llama-swap), e.g. http://argos:8080 on the same Docker network. Argos cards: which of Argos’s pool cards are these MI50s, as "0=card1, 1=card2" (Argos id = this server’s card) or "0,1"; empty = every card on this machine. Models: only used when Argos’s VRAM pool is off, a comma list of name fragments. A key with scheduler access "read" goes in the ARGOS_API_KEY env var.', [
     ['argos_url', 'Address', 'text'], ['argos_cards', 'Argos cards = MI50s', 'text'], ['argos_models', 'Models (no pool)', 'text'], ['argos_poll_sec', 'Check every', 's']]],

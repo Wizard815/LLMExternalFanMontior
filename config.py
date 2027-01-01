@@ -170,7 +170,8 @@ DEFAULTS = {
     # Thermal guard (guard.py): the last line behind the fans. At guard_limit_c
     # junction it restarts/stops the listed containers once per overheat.
     "guard_enabled": False,
-    "guard_limit_c": 98,         # after the fans (and assist) and heat ease have had their go
+    "guard_rise_c": 3,           # fire early: this close under the limit and up this much in 1 s (0 = off)
+    "guard_limit_c": 100,        # after the fans (and assist) and heat ease have had their go
     "guard_cooldown_sec": 60,
     "guard_action": "restart",   # "restart" or "stop"
     "guard_containers": [],      # container names, e.g. ["quartz", "llaminar", "maya"]
@@ -268,6 +269,7 @@ SCHEMA = {
     "perf_power_w": (float, 0, 400),
     "guard_enabled": (bool, None, None),
     "guard_limit_c": (float, 60, 110),
+    "guard_rise_c": (float, 0, 10),
     "guard_cooldown_sec": (float, 10, 3600),
     "guard_memory_c": (float, 60, 110),
     "heat_enabled": (bool, None, None),

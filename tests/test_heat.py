@@ -136,14 +136,27 @@ def test_core_steps_start_at_93_and_go_one_at_a_time():
     assert h.decide(g(93), CORE, 103, False, True)[0] == 2
 
 
-def test_at_95_the_core_drops_without_waiting_and_stops_at_the_last_step():
+def test_at_95_the_core_goes_straight_to_the_lowest_state():
     h = heat.HeatEase(writer=lambda *a: None)
-    assert h.decide(g(95), CORE, 100, False, True)[0] == 3
-    h.commit(P, 3, 100)
-    assert h.decide(g(95), CORE, 100.5, False, True)[0] == 4
-    top = 2 + CORE["heat_core_max_steps"]
-    h.commit(P, top, 101)
+    d = h.decide(g(95), CORE, 100, False, True)
+    assert d[0] == heat.MEM_TOP + heat.CORE_FLOOR and "emergency" in d[1]
+    h.commit(P, d[0], 100)
     assert h.decide(g(99), CORE, 200, False, True) is None
+
+
+def test_the_guard_fires_on_a_faked_100_and_kills_with_no_grace():
+    calls = []
+    s = {**config.DEFAULTS, "guard_enabled": True, "guard_containers": ["a", "b"]}
+    gd = guard.Guard(docker=lambda method, path, **k: calls.append(path) if method == "POST" else None)
+    guard.DOCKER_URL, old = "http://gate", guard.DOCKER_URL
+    try:
+        gd._running = lambda names: names
+        gd.check([g(99)], s, 100, lambda m: None)
+        assert calls == []
+        gd.check([g(100)], s, 101, lambda m: None)
+    finally:
+        guard.DOCKER_URL = old
+    assert sorted(calls) == ["/containers/a/restart?t=0", "/containers/b/restart?t=0"]
 
 
 def test_core_steps_come_back_after_cooling():
@@ -170,3 +183,13 @@ def test_apply_level_drops_top_core_states(tmp_path, monkeypatch):
     monkeypatch.setitem(power.limits, P, 1200)       # Argos's own clock limit is kept
     heat.apply_level(P, 3)
     assert written["pp_dpm_sclk"] == "0 1 2 3 4"
+
+
+def test_the_guard_fires_early_on_a_fast_climb_only_near_the_limit():
+    gd = guard.Guard()
+    s = {**config.DEFAULTS}
+    assert gd._rising([g(90)], s, 0) == [] and gd._rising([g(95)], s, 0.5) == []   # fast, but far under
+    assert gd._rising([g(96)], s, 5) == []
+    assert gd._rising([g(97)], s, 5.5) == []                                       # only 1 C
+    assert gd._rising([g(99)], s, 5.9) == [("card1", 99)]
+    assert gd._rising([g(99)], s, 20) == []                                        # steady at 99
