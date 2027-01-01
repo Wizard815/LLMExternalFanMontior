@@ -88,3 +88,19 @@ def test_a_port_no_longer_in_use_is_let_go(monkeypatch):
             break
         time.sleep(0.1)
     assert not new.open and not gpufans._links
+
+
+def test_keep_alive_stops_when_the_control_loop_goes_silent(monkeypatch):
+    s = {**config.DEFAULTS, "gpu_fans_host": "fake", "gpu_fans_ttl_sec": 1.0}
+    monkeypatch.setattr(config, "load", lambda: dict(s))
+    sent = []
+    g = gpufans.GpuFans(lambda *a, **kw: sent.append(a) or {})
+    threading.Thread(target=g.run, daemon=True).start()
+    g.request(30, temp=50.0)
+    time.sleep(2.5)            # the loop is stuck: no request() or heat()
+    n = len(sent)
+    time.sleep(1.5)
+    assert n >= 1 and len(sent) == n      # quiet, so the ESP32's own failsafe runs
+    g.heat(60.0)               # the loop is back
+    time.sleep(1.5)
+    assert len(sent) > n and sent[-1][4] == 60.0
