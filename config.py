@@ -187,6 +187,12 @@ DEFAULTS = {
     "heat_relax_junction_c": 88,
     "heat_relax_memory_c": 84,
     "heat_relax_sec": 120,
+    # Core clock steps (junction only, whatever the fans do): from heat_core_c
+    # drop one top core state every heat_core_step_sec, up to
+    # heat_core_max_steps of them. 0 = off.
+    "heat_core_c": 93,
+    "heat_core_step_sec": 2,
+    "heat_core_max_steps": 6,
 
     # Evidence (evidence.py): sensor/fan/Argos snapshots and the event log on
     # /data, fsynced, so they survive a crash or reboot.
@@ -273,6 +279,9 @@ SCHEMA = {
     "heat_relax_junction_c": (float, 50, 105),
     "heat_relax_memory_c": (float, 50, 100),
     "heat_relax_sec": (float, 10, 3600),
+    "heat_core_c": (float, 0, 105),
+    "heat_core_step_sec": (float, 0.5, 30),
+    "heat_core_max_steps": (int, 1, 8),
     "evidence_enabled": (bool, None, None),
     "evidence_sec": (float, 0.5, 60),
     "evidence_keep_days": (int, 1, 365),

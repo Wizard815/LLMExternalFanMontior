@@ -420,6 +420,14 @@ temperature. With tiers
 on, heat ease counts the fans as maxed once the GPU fans and the iLO assist are
 both at 100 %.
 
+## Core clock steps
+
+From `heat_core_c` (93) on the junction, heat ease drops one top core clock
+state every `heat_core_step_sec`, up to `heat_core_max_steps`, whether or not
+the fans are maxed. At 2 C above it, the first state goes at once. States come
+back once the card is 4 C or more under. Work keeps running, only slower. Put
+`guard_limit_c` well above it, or the guard restarts the containers first.
+
 ## Thermal guard (optional)
 
 A last line of defence behind the fans, off by default. The fans go to 100 % at
