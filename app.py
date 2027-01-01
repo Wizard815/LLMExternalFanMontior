@@ -8,6 +8,7 @@ The page (static/index.html) is fully client-side: it polls /api/state and
 import hmac
 import logging
 import os
+import time
 from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, request, send_from_directory
@@ -106,8 +107,9 @@ def _settings_payload(s: dict) -> dict:
 
 @app.route("/api/state")
 def api_state():
+    # now: this server's clock, so the page can place history and poll times without trusting its own.
     return jsonify({"settings": _settings_payload(config.load()), "state": loop.get_state_snapshot(),
-                    "jbod": jbod.snapshot()})
+                    "jbod": jbod.snapshot(), "now": time.time()})
 
 
 @app.route("/metrics")

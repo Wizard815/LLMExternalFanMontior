@@ -77,3 +77,9 @@ def test_a_preset_call_with_a_body_that_is_not_an_object_is_a_400_not_a_crash():
         assert r.status_code == 400 and "no preset" in r.get_json()["error"]
     finally:
         fan_app.TOKEN = old
+
+
+def test_state_carries_the_server_clock_for_the_dashboard():
+    import time
+    j = fan_app.app.test_client().get("/api/state").get_json()
+    assert abs(j["now"] - time.time()) < 5

@@ -80,3 +80,14 @@ def test_metrics_tiers_and_heat():
     assert 'fanbridge_heat_ease_level{pci="0000:88:00.0"} 2' in text
     assert 'fanbridge_gpu_card_fan_percent{pci="0000:88:00.0",ch="1"} 85' in text
     assert "fanbridge_assist" not in metrics.render(STATE, {"enabled": False})
+
+
+def test_each_metric_keeps_its_samples_together():
+    """The text format wants all lines of one metric in one group; with two
+    GPUs the per-card metrics used to come out interleaved."""
+    gpus = [{"card": "card1", "pci": "a", "edge_c": 50, "junction_c": 60, "memory_c": 55},
+            {"card": "card3", "pci": "b", "edge_c": 51, "junction_c": 61, "memory_c": 56}]
+    names = [line.split("{")[0].split(" ")[0] for line in metrics.render({"gpus": gpus}, {}).splitlines()
+             if line and not line.startswith("#")]
+    runs = [n for i, n in enumerate(names) if i == 0 or names[i - 1] != n]
+    assert len(runs) == len(set(runs)), runs
