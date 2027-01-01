@@ -66,8 +66,9 @@ def _docker(method: str, path: str, timeout: float = 30):
 
 
 class Guard:
-    def __init__(self, docker=None):
+    def __init__(self, docker=None, background=False):
         self._docker = docker or _docker
+        self.background = background   # the fan loop must not wait on Docker
         self.last_trip_ts = 0.0
         self.armed = True            # re-armed once every card is back below the limit
         self.trips = 0
@@ -160,6 +161,14 @@ class Guard:
             self.last_result = f"{cards}: would {action} {', '.join(names)} (GUARD_DOCKER_URL not set)"
             log(f"Thermal guard: {self.last_result}.")
             return
+        args = (names, action, cards, s, log)
+        if self.background:
+            self.last_result = f"{cards}: {action} sent to {', '.join(names)}"
+            threading.Thread(target=self._fire, args=args, daemon=True, name="thermal-guard").start()
+        else:
+            self._fire(*args)
+
+    def _fire(self, names: list, action: str, cards: str, s: dict, log) -> None:
         try:
             targets = self._running(names)
             done = self._act(targets, action)
