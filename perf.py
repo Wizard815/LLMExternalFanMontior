@@ -19,6 +19,7 @@ import os
 import ilo_fan
 
 PERF_GLOB = os.environ.get("PERF_SYSFS_GLOB", "/gpu/*/power_dpm_force_performance_level")
+RETRY_SEC = 30   # after a write that failed (a read-only /gpu mount), wait before the next try
 
 
 VEGA20_IDS = {"0x66a0", "0x66a1", "0x66a2", "0x66a3", "0x66a7", "0x66af"}  # MI50/MI60 family
@@ -91,6 +92,7 @@ class PerfController:
     def __init__(self):
         self.mode = None          # "high" | "auto" | None (not managing)
         self.last_active = None   # timestamp of the last cycle with GPU activity
+        self.failed_ts = None     # last time a level could not be written
         atexit.register(self.release)
 
     def release(self) -> None:
@@ -122,12 +124,17 @@ class PerfController:
             self.last_active = now
 
         want = "high" if active or now - self.last_active < idle_sec else "auto"
-        if want != self.mode:
+        # A write that fails would otherwise be tried, and logged, on every poll.
+        backing_off = self.failed_ts is not None and 0 <= now - self.failed_ts < RETRY_SEC
+        if want != self.mode and not backing_off:
             if set_level(want):
                 log(f"GPU perf level -> {want}" + (f" (idle {idle_sec:.0f}s)" if want == "auto" else ""))
-                self.mode = want
+                self.mode, self.failed_ts = want, None
             else:
-                set_level("high")
+                if want != "high":
+                    set_level("high")
+                    self.failed_ts = now
+                    log(f"GPU perf level -> {want} failed; staying on high, next try in {RETRY_SEC}s.")
                 self.mode = "high"
         remaining = 0 if self.mode == "auto" else max(0, round(idle_sec - (now - self.last_active)))
         return {"perf_mode": self.mode, "perf_idle_remaining_sec": remaining}
