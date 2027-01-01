@@ -85,3 +85,12 @@ def test_firmware_140_still_passes_without_fans_key(monkeypatch):
     esp = FakeEsp(clock, fw="1.4.0")
     assert gpufans_test.main(["/dev/fake"], link=esp) == 0
     assert not any(s.startswith("FANS") for s in esp.sent)
+
+
+def test_the_two_fan_firmware_is_told_apart_not_a_crash(monkeypatch, capsys):
+    clock = Clock()
+    monkeypatch.setattr(gpufans_test.time, "time", clock.time)
+    monkeypatch.setattr(gpufans_test.time, "sleep", clock.sleep)
+    esp = FakeEsp(clock, fw="mi50-duo-2.0")
+    assert gpufans_test.main(["/dev/fake"], link=esp) == 2
+    assert "mi50-duo" in capsys.readouterr().out and esp.sent == ["STATUS"]

@@ -31,6 +31,7 @@ fs=.. t=.." lines at 115200 baud and reads one JSON line back. No token over
 USB. The port stays open: opening it resets most DevKits (100 % for ~2 s).
 """
 
+import http.client
 import json
 import os
 import select
@@ -170,7 +171,11 @@ class SerialLink:
             if self.fd is None:
                 self.fd = self.opener(self.path)
                 self.buf = b""
-            os.write(self.fd, (line + "\n").encode())
+            data = (line + "\n").encode()
+            if os.write(self.fd, data) != len(data):
+                # The port's buffer is full (the board is not reading). Half a
+                # line would run into the next one and be read as one command.
+                raise OSError(f"{self.path} took only part of the command")
             end = time.time() + timeout
             while True:
                 while b"\n" in self.buf:
@@ -198,6 +203,14 @@ class SerialLink:
 _links = {}
 
 
+def close_links(keep: str = None) -> None:
+    """Let go of every serial port but keep (the one in use). A port that was
+    saved earlier and then changed or blanked would stay open for good, and
+    the bench test (tools/gpufans_test.py) needs fan-bridge off the port."""
+    for host in [h for h in _links if h != keep]:
+        _links.pop(host).close()
+
+
 def fans_arg(s: dict) -> str:
     """gpu_fans_fitted as the firmware's fans= key ("1" or "1,2"); 1.5.0+ stores it
     and stops driving or judging empty channels. Older firmware ignores it."""
@@ -223,6 +236,7 @@ def send(host: str, pct, ttl: int, failsafe: int, temp=None, timeout: float = 2.
     """pct: one speed for all fans, or a list (one per fan): then pct= is the
     highest (older firmware) and pcts= carries each fan's own. host is an
     address (HTTP) or a serial port (/dev/..., USB)."""
+    close_links(host if is_serial(host) else None)
     if is_serial(host):
         link = _links.get(host)
         if link is None:
@@ -305,6 +319,7 @@ class GpuFans:
             s = config.load()      # the port may have been saved while we waited
             if not self.configured(s):
                 self.fails, self.error, self.stalled = 0, None, []
+                close_links()
                 continue
             if want is not None:
                 last = want
@@ -319,12 +334,16 @@ class GpuFans:
                 self.esp = self.sender(host, wire_pcts(pcts, s),
                                        int(s["gpu_fans_ttl_sec"]), s["gpu_fans_failsafe_pct"], temp,
                                        fans=fans_arg(s), **more)
+                if not isinstance(self.esp, dict):
+                    raise ValueError(f"unexpected answer: {str(self.esp)[:80]}")
                 ok, self.fails = True, 0
                 flags = self.esp.get("stalled") or []
                 self.stalled = [i + 1 for i in sorted(fitted(s)) if i < len(flags) and flags[i]]
                 self.error = f"fan {', '.join(map(str, self.stalled))} stalled" if self.stalled else None
-            except (OSError, urllib.error.URLError, ValueError) as e:
-                ok, self.error = False, str(getattr(e, "reason", e))[:200]
+            except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError) as e:
+                # HTTPException: a cut-off or garbled HTTP answer. Left uncaught it
+                # ended this thread, and the restart forgot the speed to keep alive.
+                ok, self.error = False, (str(getattr(e, "reason", e)) or type(e).__name__)[:200]
                 self.fails += 1
             t1 = time.time()
             self.ts = t1
