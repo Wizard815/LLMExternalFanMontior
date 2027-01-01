@@ -246,10 +246,11 @@ const FIELDS = [
     ['assist_enabled', 'Enabled (tiers)', 'bool'], ['assist_mode', 'Mode', 'select:assist,curve'],
     ['assist_start_c', 'Start', '°C'], ['assist_full_c', 'Full', '°C'], ['assist_release_c', 'Release under', '°C'],
     ['assist_gpu_fan_pct', 'GPU fan at', '%'], ['assist_min_pct', 'Start at', '%'], ['system_thresholds', 'Own curve', 'curve']]],
-  ['Heat ease and guard', 'When every driven fan is at 100% and the card stays over “Strained” for the wait time (or at once at “Hard”), heat ease unpins the clocks, then drops the top HBM state; back after the relax time cool. The guard (containers) is the last step.', [
+  ['Heat ease and guard', 'When every driven fan is at 100% and the card stays over “Strained” for the wait time (or at once at “Hard”), heat ease unpins the clocks, then drops the top HBM state; back after the relax time cool. From “Core down”, whatever the fans do, top core clock states are dropped one at a time (0 = off). The guard (containers) is the last step.', [
     ['heat_enabled', 'Heat ease on', 'bool'], ['heat_junction_c', 'Strained: junction ≥', '°C'], ['heat_memory_c', 'or HBM ≥', '°C'],
     ['heat_hard_junction_c', 'Hard: junction ≥', '°C'], ['heat_hard_memory_c', 'or HBM ≥', '°C'], ['heat_after_sec', 'Wait', 's'],
     ['heat_relax_junction_c', 'Relax: junction <', '°C'], ['heat_relax_memory_c', 'and HBM <', '°C'], ['heat_relax_sec', 'Relax after', 's'],
+    ['heat_core_c', 'Core down: junction ≥', '°C'], ['heat_core_step_sec', 'one state every', 's'], ['heat_core_max_steps', 'at most', ''],
     ['guard_enabled', 'Guard on', 'bool'], ['guard_limit_c', 'Guard: junction ≥', '°C'], ['guard_memory_c', 'or HBM ≥', '°C']]],
   ['Fan cap', 'The highest minimum fan-monitor asks for, whatever the curve says (100 = no cap). At or above “Lifted at” (control temperature) or with the sensors lost the cap is lifted, and stays lifted for the hold time. The board can still run the shared fans higher on its own.', [
     ['fan_cap_pct', 'Never ask above', '%'], ['fan_cap_release_c', 'Lifted at', '°C']]],

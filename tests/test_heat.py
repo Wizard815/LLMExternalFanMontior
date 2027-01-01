@@ -12,7 +12,8 @@ import evidence  # noqa: E402
 import guard     # noqa: E402
 import heat      # noqa: E402
 
-S = {**config.DEFAULTS}
+S = {**config.DEFAULTS, "heat_core_c": 0}
+CORE = {**config.DEFAULTS}
 P = "0000:88:00.0"
 
 
@@ -124,3 +125,48 @@ def test_housekeep_gzips_old_and_drops_expired(monkeypatch=None):
     assert not any(old in n for n in names)
     with gzip.open(os.path.join(d, f"samples-{yday}.jsonl.gz")) as f:
         assert f.read() == b"{}\n"
+
+
+def test_core_steps_start_at_93_and_go_one_at_a_time():
+    h = heat.HeatEase(writer=lambda *a: None)
+    assert h.decide(g(92), CORE, 100, fans_uncapped=False, busy=True) is None
+    assert h.decide(g(93), CORE, 101, False, True)[0] == 1
+    h.commit(P, 1, 101)
+    assert h.decide(g(93), CORE, 102, False, True) is None
+    assert h.decide(g(93), CORE, 103, False, True)[0] == 2
+
+
+def test_at_95_the_core_drops_without_waiting_and_stops_at_the_last_step():
+    h = heat.HeatEase(writer=lambda *a: None)
+    assert h.decide(g(95), CORE, 100, False, True)[0] == 3
+    h.commit(P, 3, 100)
+    assert h.decide(g(95), CORE, 100.5, False, True)[0] == 4
+    top = 2 + CORE["heat_core_max_steps"]
+    h.commit(P, top, 101)
+    assert h.decide(g(99), CORE, 200, False, True) is None
+
+
+def test_core_steps_come_back_after_cooling():
+    h = heat.HeatEase(writer=lambda *a: None)
+    h.commit(P, 4, 0)
+    assert h.decide(g(91), CORE, 20, False, True) is None       # still close: stay
+    assert h.decide(g(88), CORE, 30, False, True) is None
+    assert h.decide(g(88), CORE, 40, False, True)[0] == 3
+
+
+def test_apply_level_drops_top_core_states(tmp_path, monkeypatch):
+    import power
+    dev = tmp_path
+    (dev / "pp_dpm_sclk").write_text("".join(f"{i}: {700 + i * 100}Mhz\n" for i in range(9)))
+    (dev / "pp_dpm_mclk").write_text("0: 350Mhz\n1: 800Mhz\n2: 1000Mhz *\n")
+    (dev / "power_dpm_force_performance_level").write_text("high")
+    monkeypatch.setattr(power, "cards", lambda: [{"pci": P, "_dev": str(dev)}])
+    written = {}
+    monkeypatch.setattr(heat, "_w", lambda path, v: written.__setitem__(os.path.basename(path), v))
+    heat.apply_level(P, 5)
+    assert written["pp_dpm_sclk"] == "0 1 2 3 4 5" and written["pp_dpm_mclk"] == "0 1"
+    heat.apply_level(P, 1)
+    assert written["pp_dpm_sclk"] == "0 1 2 3 4 5 6 7 8"
+    monkeypatch.setitem(power.limits, P, 1200)       # Argos's own clock limit is kept
+    heat.apply_level(P, 3)
+    assert written["pp_dpm_sclk"] == "0 1 2 3 4"
