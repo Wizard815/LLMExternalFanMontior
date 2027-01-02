@@ -132,6 +132,11 @@ details summary { cursor: pointer; color: var(--text-2); font-weight: 600; font-
 .steps .state { font-size: 13px; color: var(--text-2); text-align: right; font-variant-numeric: tabular-nums; }
 .steps li.on .state { color: var(--text); font-weight: 600; }
 details.section > summary { margin: 8px 0; }
+a.kind { text-decoration: none; color: inherit; display: block; }
+.card.kind.amd { border-top: 3px solid var(--s2); } .card.kind.nv { border-top: 3px solid var(--s3); }
+.kindhead { font-size: 17px; margin: 28px 0 10px; padding-left: 10px; border-left: 4px solid var(--border); }
+.kindhead.amd { border-color: var(--s2); } .kindhead.nv { border-color: var(--s3); }
+.kindhead small { font-size: 13px; font-weight: 400; color: var(--text-2); margin-left: 8px; }
 .tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-2); }
 </style>
 </head>
@@ -148,39 +153,43 @@ details.section > summary { margin: 8px 0; }
   </header>
 
   <div class="grid g3">
-    <div class="card main">
-      <h2>Duct fans <span class="tag" id="ductTag">--</span></h2>
-      <div class="big" id="duct">--<small>%</small></div>
-      <div class="sub" id="ductSub">&nbsp;</div>
-      <div class="chips" id="ductFans" style="margin:10px 0 0"></div>
-    </div>
-    <div class="card">
-      <h2>Hottest GPU</h2>
+    <a class="card kind amd" href="#amdSec">
+      <h2>AMD MI50 <span class="tag">duct fans</span></h2>
       <div class="big" id="ctl">--<small>°F</small></div>
       <div class="sub" id="ctlSub">&nbsp;</div>
-    </div>
+    </a>
+    <a class="card kind nv" href="#nvSec">
+      <h2>NVIDIA <span id="nvName">Tesla P4</span> <span class="tag">chassis fans</span></h2>
+      <div class="big" id="nvTemp">--<small>°F</small></div>
+      <div class="sub" id="nvTop">&nbsp;</div>
+    </a>
     <div class="card">
       <h2>Chassis fans <span class="tag" id="chassisTag">iLO</span></h2>
       <div class="big" id="floor">--<small>%</small></div>
       <div class="sub" id="floorSub">&nbsp;</div>
+      <div class="sub" id="askSub"></div>
       <div id="fans" class="muted" style="margin-top:8px">Waiting for iLO…</div>
       <div class="sub" id="iloSub"></div>
     </div>
   </div>
   <div id="errBox" class="err"></div>
-  <div class="card section" id="nvCard" style="display:none">
-    <h2>NVIDIA card <span class="tag" id="nvTag">--</span></h2>
-    <div id="nvRows"></div>
-    <div class="sub" id="nvSub"></div>
+
+  <h2 class="kindhead amd" id="amdSec">AMD MI50 <small>duct fans first, chassis fans as backup</small></h2>
+  <div class="card main">
+    <h2>Duct fans <span class="tag" id="ductTag">--</span></h2>
+    <div class="big" id="duct">--<small>%</small></div>
+    <div class="sub" id="ductSub">&nbsp;</div>
+    <div class="chips" id="ductFans" style="margin:10px 0 0"></div>
   </div>
+  <div class="grid g2 section" id="gpus"></div>
   <div class="card section">
-    <h2>How it is cooling right now</h2>
+    <h2>How the MI50s are cooled right now</h2>
     <ol class="steps" id="steps"></ol>
   </div>
 
   <div class="grid g2 section">
     <div class="card">
-      <h2>GPU temperature, last 15 min</h2>
+      <h2>MI50 temperature (hottest), last 15 min</h2>
       <div class="chart-wrap"><svg id="tempChart" viewBox="0 0 520 170"></svg><div class="tip" id="tempTip"></div></div>
     </div>
     <div class="card">
@@ -207,12 +216,33 @@ details.section > summary { margin: 8px 0; }
     <div style="margin-top:8px"><button id="resetCurve">Reset curve</button></div>
   </div>
 
-  <div class="grid g2 section" id="gpus"></div>
+  <div class="card section">
+    <h2>MI50 settings</h2>
+    <div class="settings" id="settings"></div>
+  </div>
 
+  <h2 class="kindhead nv" id="nvSec">NVIDIA Tesla P4 <small>no fan of its own: the chassis fans cool it</small></h2>
+  <div class="grid g2">
+    <div class="card">
+      <h2>Card and limits <span class="tag" id="nvTag">--</span></h2>
+      <div id="nvRows"></div>
+      <div class="sub" id="nvSub"></div>
+    </div>
+    <div class="card">
+      <h2>P4 temperature, last 15 min</h2>
+      <div class="chart-wrap"><svg id="nvChart" viewBox="0 0 520 170"></svg><div class="tip" id="nvTip"></div></div>
+    </div>
+  </div>
+  <div class="card section">
+    <h2>P4 settings</h2>
+    <div class="settings" id="nvSettings"></div>
+  </div>
+
+  <h2 class="kindhead">Both and the rest <small>Argos, drive bays, shared settings, log</small></h2>
   <div class="section">
     <div class="card">
       <h2>Models (Argos) <span class="tag" id="argosTag" style="text-transform:none;letter-spacing:0;margin-left:4px">off</span></h2>
-      <div id="argosBody" class="muted">Off. Set the Argos address under Behaviour → Argos to let fan-bridge see models load, run and unload.</div>
+      <div id="argosBody" class="muted">Off. Set the Argos address under MI50 settings → Argos to let fan-bridge see models load, run and unload.</div>
       <p class="help">Optional. While a request is in flight or a model is loading, the fans don't step down mid-answer (and the busy minimum, if set, spins them up early). With nothing loaded they come down quickly. Without Argos, the GPUs' own power and busy % are used.</p>
     </div>
   </div>
@@ -254,9 +284,8 @@ details.section > summary { margin: 8px 0; }
 
   </details>
   <div class="card section">
-    <h2>Settings</h2>
-    <div class="settings" id="settings"></div>
-    <details style="margin-top:14px"><summary>Advanced</summary><div class="settings" id="advanced" style="margin-top:10px"></div></details>
+    <h2>Shared settings</h2>
+    <details><summary>Advanced</summary><div class="settings" id="advanced" style="margin-top:10px"></div></details>
   </div>
 
   <div class="card section">
@@ -330,8 +359,6 @@ const FIELDS = [
     ['gpu_fan2_on_c', 'Backup on', 'temp'], ['gpu_fan2_max_c', 'or with fan 1 flat out', 'temp'], ['gpu_fan2_off_c', 'Backup off under', 'temp'], ['gpu_fan2_off_sec', 'for this long', 's'], ['gpu_fans_hot_c', 'All full at', 'temp']]],
   ['Chassis fans (iLO backup)', 'They step in when a card is at “Start” with the duct fans flat out, ramp to 100% at “Full”, and step down once the card is under “Release”. 0 leaves them at whatever iLO does itself; iLO only takes a minimum.', [
     ['assist_enabled', 'Duct fans lead, chassis fans back them up', 'bool'], ['assist_floor_pct', 'Never below', '%'], ['assist_start_c', 'Start', 'temp'], ['assist_min_pct', 'Start at', '%'], ['assist_full_c', 'Full', 'temp'], ['assist_release_c', 'Release under', 'temp'], ['fan_cap_pct', 'Never ask above', '%'], ['fan_cap_release_c', 'Cap lifted at', 'temp']]],
-  ['NVIDIA card on the chassis fans', 'For a card with no fan of its own (Tesla P4). While it works, the chassis minimum rises to “While working”, holds, then steps down. Hotter than “Ramp from”, it climbs to 100% at “Full”. The higher of this and the MI50 side wins. Needs runtime: nvidia on the container.', [
-    ['nv_enabled', 'Enabled', 'bool'], ['nv_working_pct', 'While working', '%'], ['nv_util_pct', 'Working: busy ≥', '%'], ['nv_power_w', 'or heating up at ≥', 'W'], ['nv_start_c', 'Ramp from', 'temp'], ['nv_full_c', 'Full', 'temp'], ['nv_up_step_pct', 'Up per second', '%'], ['nv_hold_sec', 'Hold after work', 's'], ['nv_step_down_pct', 'Then down', '%'], ['nv_step_down_sec', 'Every', 's']]],
   ['Heat ease', 'When the fans are already uncapped (with tiers: the GPU fans and the iLO assist both at 100%) and a card stays over “Strained” for the wait time (or at once at “Hard”), clocks are unpinned, then the top HBM state is dropped; back after the relax time cool. From “Core down”, whatever the fans do, top core clock states are dropped one at a time (0 = off).', [
     ['heat_enabled', 'Enabled', 'bool'], ['heat_junction_c', 'Strained: junction ≥', 'temp'], ['heat_memory_c', 'or HBM ≥', 'temp'],
     ['heat_hard_junction_c', 'Hard: junction ≥', 'temp'], ['heat_hard_memory_c', 'or HBM ≥', 'temp'], ['heat_after_sec', 'Wait', 's'],
@@ -342,6 +369,10 @@ const FIELDS = [
     ['guard_action', 'Action', 'select:restart,stop'], ['guard_containers', 'Containers', 'text']]],
   ['Argos (optional)', 'Address of Argos (or llama-swap), e.g. http://argos:8080 on the same Docker network. Argos cards: which of Argos’s pool cards are these MI50s, as "0=card1, 1=card2" (Argos id = this server’s card) or "0,1"; empty = every card on this machine. Models: only used when Argos’s VRAM pool is off, a comma list of name fragments. A key with scheduler access "read" goes in the ARGOS_API_KEY env var.', [
     ['argos_url', 'Address', 'text'], ['argos_cards', 'Argos cards = MI50s', 'text'], ['argos_models', 'Models (no pool)', 'text'], ['argos_poll_sec', 'Check every', 's']]],
+];
+const NV_FIELDS = [
+  ['', 'For a card with no fan of its own (Tesla P4). While it works, the chassis minimum rises to “While working”, holds, then steps down. Hotter than “Ramp from”, it climbs to 100% at “Full”. The higher of this and the MI50 side wins. Needs runtime: nvidia on the container.', [
+    ['nv_enabled', 'Enabled', 'bool'], ['nv_working_pct', 'While working', '%'], ['nv_util_pct', 'Working: busy ≥', '%'], ['nv_power_w', 'or heating up at ≥', 'W'], ['nv_start_c', 'Ramp from', 'temp'], ['nv_full_c', 'Full', 'temp'], ['nv_up_step_pct', 'Up per second', '%'], ['nv_hold_sec', 'Hold after work', 's'], ['nv_step_down_pct', 'Then down', '%'], ['nv_step_down_sec', 'Every', 's']]],
 ];
 const ADVANCED = [
   ['ESP32', '', [['gpu_fans_host', 'Address or USB port', 'text'], ['gpu_fans_fitted', 'Fans wired (e.g. 1 or 1,2)', 'text'], ['gpu_fans_cards', 'Fan per card (pci=ch)', 'text'], ['gpu_fans_failsafe_pct', 'Speed if the server goes quiet', '%']]],
@@ -400,9 +431,9 @@ function buildFields(root, groups) {
   });
   root._bound = true;
 }
-function buildSettings() { buildFields($('quick'), QUICK); buildFields($('settings'), FIELDS); buildFields($('advanced'), ADVANCED); }
+function buildSettings() { buildFields($('quick'), QUICK); buildFields($('settings'), FIELDS); buildFields($('advanced'), ADVANCED); buildFields($('nvSettings'), NV_FIELDS); }
 function fillSettings() {
-  document.querySelectorAll('#settings [data-k], #advanced [data-k], #quick [data-k]').forEach(el => {
+  document.querySelectorAll('#settings [data-k], #nvSettings [data-k], #advanced [data-k], #quick [data-k]').forEach(el => {
     if (el === document.activeElement) return;
     const v = S[el.dataset.k];
     if (el.type === 'checkbox') el.checked = !!v;
@@ -490,12 +521,22 @@ function renderSteps(st) {
   $('steps').innerHTML = rows.map(([name, how, state, on, bad], i) =>
     `<li class="${bad ? 'bad' : on ? 'on' : ''}"><span class="n">${i + 1}</span><span class="what">${esc(name)}<small>${esc(how)}</small></span><span class="state">${esc(state)}</span></li>`).join('');
 }
-function renderNv(nv) {
-  $('nvCard').style.display = S.nv_enabled ? '' : 'none';
-  if (!S.nv_enabled) return;
-  $('nvTag').textContent = nv.pct ? `asking ${nv.pct}%` : nv.error ? 'not reading' : 'standing by';
-  $('nvRows').innerHTML = (nv.cards || []).map(c => `<div class="row"><span class="k">${esc(c.name)}</span><span>${tf(c.temp_c, 0)} ${U()} · ${fmt(c.power_w)} W · ${fmt(c.busy_pct)}% busy</span></div>`).join('');
-  $('nvSub').textContent = nv.error || cText(nv.why || '') || 'Cool: the MI50 side sets the chassis fans.';
+function renderNv(nv, st) {
+  const cards = nv.cards || [], hot = cards.reduce((h, c) => !h || c.temp_c > h.temp_c ? c : h, null);
+  const on = S.nv_enabled, cls = hot ? tempClass(hot.temp_c, S.nv_start_c, S.nv_full_c) : '';
+  if (hot) $('nvName').textContent = hot.name.replace(/^(NVIDIA )?/, '');
+  const state = !on ? 'off' : nv.pct ? `asking ${nv.pct}%` : nv.error ? 'not reading' : hot ? 'standing by' : '--';
+  $('nvTag').textContent = state;
+  $('nvTemp').innerHTML = `${hot ? tf(hot.temp_c, 0) : '--'}<small>${U()}</small>`;
+  $('nvTop').textContent = !on ? 'P4 fan control is off (P4 settings below).' : nv.error ? nv.error
+    : nv.pct ? `Asks ${nv.pct}% of the chassis fans: ${cText(nv.why || '')}` : 'Cool: asks nothing of the chassis fans.';
+  const row = (k, v) => `<div class="row"><span class="k">${k}</span><span>${v}</span></div>`;
+  $('nvRows').innerHTML = cards.map(c => `<div class="row"><span class="k">${esc(c.name)}</span><span>${tf(c.temp_c, 0)} ${U()} · ${fmt(c.power_w)} W · ${fmt(c.busy_pct)}% busy</span></div>`).join('') +
+    (hot ? `<div class="bar t ${cls}"><i style="width:${clamp((hot.temp_c - 25) / 75 * 100, 0, 100)}%"></i></div>` : '') +
+    row('While it works', S.nv_working_pct ? `chassis fans at ${S.nv_working_pct}% or more` : 'nothing extra until it is hot') +
+    row('Fans ramp from', tu(S.nv_start_c)) + row('Fans at 100% at', tu(S.nv_full_c)) +
+    row('Slow-down or restart rule', 'none: the fans and the card itself');
+  $('nvSub').textContent = !on ? '' : nv.error || cText(nv.why || '') || '';
 }
 function renderStatus() {
   const st = ST;
@@ -523,7 +564,8 @@ function renderStatus() {
 
   const ilo = st.ilo || {};
   renderSteps(st);
-  renderNv(st.nv || {});
+  renderNv(st.nv || {}, st);
+  $('askSub').textContent = st.tiers ? `MI50s ask ${fmt(st.assist_pct || 0)}% · P4 asks ${fmt((st.nv || {}).pct || 0)}% · the higher wins` : '';
   if (ilo.fans && ilo.fans.length) {
     $('fans').className = '';
     $('fans').innerHTML = ilo.fans.map(f => `<div class="fanrow"><span>${esc(f.name)}</span><div class="bar"><i style="width:${clamp(f.pct || 0, 0, 100)}%;background:var(--s2)"></i></div><span class="v">${fmt(f.pct)}%</span></div>`).join('');
@@ -721,6 +763,10 @@ function renderCharts() {
   timeChart($('tempChart'), $('tempTip'), 520, 170, [{i: 1, name: 'Hottest GPU', color: 'var(--s1)', f: toU}], lo, hi, '°', ticks);
   timeChart($('fanChart'), $('fanTip'), 520, 152,
     [ST && ST.tiers ? {i: 5, name: 'Duct fans', color: 'var(--s1)'} : {i: 2, name: 'Minimum set', color: 'var(--s1)'}, {i: 3, name: 'Chassis fans', color: 'var(--s2)'}], 0, 100, '%', [0, 25, 50, 75, 100]);
+  const nvTemps = hist.map(h => toU(h[6])).filter(v => v != null);
+  const nLo = Math.floor((Math.min(...nvTemps, toU(30)) - st / 2) / st) * st, nHi = Math.ceil((Math.max(...nvTemps, toU(70)) + st / 2) / st) * st;
+  const nTicks = []; for (let v = nLo; v <= nHi; v += (nHi - nLo > 4 * st ? 2 * st : st)) nTicks.push(v);
+  timeChart($('nvChart'), $('nvTip'), 520, 170, [{i: 6, name: 'P4', color: 'var(--s3)', f: toU}], nLo, nHi, '°', nTicks);
 }
 
 // ---------- curve editor ----------
