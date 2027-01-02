@@ -533,7 +533,7 @@ function renderNv(nv, st) {
   const row = (k, v) => `<div class="row"><span class="k">${k}</span><span>${v}</span></div>`;
   $('nvRows').innerHTML = cards.map(c => `<div class="row"><span class="k">${esc(c.name)}</span><span>${tf(c.temp_c, 0)} ${U()} · ${fmt(c.power_w)} W · ${fmt(c.busy_pct)}% busy</span></div>`).join('') +
     (hot ? `<div class="bar t ${cls}"><i style="width:${clamp((hot.temp_c - 25) / 75 * 100, 0, 100)}%"></i></div>` : '') +
-    row('While it works', `chassis fans at ${S.nv_working_pct}% or more`) +
+    row('While it works', S.nv_working_pct ? `chassis fans at ${S.nv_working_pct}% or more` : 'nothing extra until it is hot') +
     row('Fans ramp from', tu(S.nv_start_c)) + row('Fans at 100% at', tu(S.nv_full_c)) +
     row('Slow-down or restart rule', 'none: the fans and the card itself');
   $('nvSub').textContent = !on ? '' : nv.error || cText(nv.why || '') || '';
