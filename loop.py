@@ -111,7 +111,7 @@ state = {
     "last_error": None,
     "recent_log": [],
 }
-history = collections.deque(maxlen=HISTORY_LEN)   # [ts, control_c, floor_pct, ilo_fan_avg, control_target_c, gpu_fan_pct]
+history = collections.deque(maxlen=HISTORY_LEN)   # [ts, control_c, floor_pct, ilo_fan_avg, control_target_c, gpu_fan_pct, nvidia_c]
 _ilo_wake = threading.Event()
 
 
@@ -1084,7 +1084,8 @@ def run_forever(ilo) -> None:
                                 round(temp, 1) if temp is not None else None,
                                 ctl.floor, fans_avg,
                                 round(hot["target"], 1) if hot.get("target") is not None else None,
-                                gpu_fan])
+                                gpu_fan,
+                                max((c["temp_c"] for c in nv_cards), default=None)])
             state.update(
                 gpus=gpus, control_c=temp, control_card=hot.get("card"), control_source=hot.get("source"),
                 control_target_c=round(hot["target"], 1) if hot.get("target") is not None else None,
